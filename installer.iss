@@ -56,8 +56,8 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 [Run]
 ; Remove a previous copy of each rule (ignoring "rule not found") and then add
 ; it again, so upgrading the app never creates duplicate firewall entries.
-Filename: "{cmd}"; Parameters: "/c netsh advfirewall firewall delete rule name=""Party Sync TCP 8080"" >nul 2>&1 & netsh advfirewall firewall add rule name=""Party Sync TCP 8080"" dir=in action=allow protocol=TCP localport=8080 profile=private,domain"; Flags: runhidden; StatusMsg: "Allowing Party Sync through Windows Firewall (TCP 8080)..."
-Filename: "{cmd}"; Parameters: "/c netsh advfirewall firewall delete rule name=""Party Sync UDP 45454"" >nul 2>&1 & netsh advfirewall firewall add rule name=""Party Sync UDP 45454"" dir=in action=allow protocol=UDP localport=45454 profile=private,domain"; Flags: runhidden; StatusMsg: "Allowing Party Sync through Windows Firewall (UDP 45454)..."
+Filename: "{cmd}"; Parameters: "/c netsh advfirewall firewall delete rule name=""Party Sync TCP 8080"" >nul 2>&1 & netsh advfirewall firewall add rule name=""Party Sync TCP 8080"" dir=in action=allow protocol=TCP localport=8080 profile=any"; Flags: runhidden; StatusMsg: "Allowing Party Sync through Windows Firewall (TCP 8080)..."
+Filename: "{cmd}"; Parameters: "/c netsh advfirewall firewall delete rule name=""Party Sync UDP 45454"" >nul 2>&1 & netsh advfirewall firewall add rule name=""Party Sync UDP 45454"" dir=in action=allow protocol=UDP localport=45454 profile=any"; Flags: runhidden; StatusMsg: "Allowing Party Sync through Windows Firewall (UDP 45454)..."
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

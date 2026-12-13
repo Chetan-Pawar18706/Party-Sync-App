@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'models.dart';
 
@@ -96,6 +97,10 @@ class RoomAdvertiser {
 /// Guest side of discovery: listens for room beacons and drops rooms that have
 /// not been heard from for [PartySyncProtocol.roomTimeout].
 class DiscoveryService extends ChangeNotifier {
+  static const MethodChannel _networkChannel = MethodChannel(
+    'party_sync/background',
+  );
+
   final Map<String, RoomInfo> _rooms = <String, RoomInfo>{};
   RawDatagramSocket? _socket;
   StreamSubscription<RawSocketEvent>? _subscription;
@@ -103,6 +108,7 @@ class DiscoveryService extends ChangeNotifier {
   String? _errorMessage;
   bool _isScanning = false;
   bool _disposed = false;
+  bool _multicastLockHeld = false;
 
   List<RoomInfo> get rooms {
     final rooms = _rooms.values.toList(growable: false);
@@ -119,6 +125,15 @@ class DiscoveryService extends ChangeNotifier {
 
   Future<void> start() async {
     if (_disposed || _socket != null) return;
+    String? multicastLockError;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await _networkChannel.invokeMethod<void>('acquireMulticastLock');
+        _multicastLockHeld = true;
+      } catch (error) {
+        multicastLockError = 'Could not enable Wi-Fi room discovery: $error';
+      }
+    }
     try {
       final socket = await RawDatagramSocket.bind(
         InternetAddress.anyIPv4,
@@ -128,7 +143,7 @@ class DiscoveryService extends ChangeNotifier {
       socket.broadcastEnabled = true;
       _socket = socket;
       _isScanning = true;
-      _errorMessage = null;
+      _errorMessage = multicastLockError;
       _subscription = socket.listen(
         _onSocketEvent,
         onError: (Object error) {
@@ -150,6 +165,7 @@ class DiscoveryService extends ChangeNotifier {
       _errorMessage =
           'Could not listen for rooms on UDP port '
           '${PartySyncProtocol.discoveryPort}: $error';
+      await _releaseMulticastLock();
       _notify();
     }
   }
@@ -221,6 +237,7 @@ class DiscoveryService extends ChangeNotifier {
     _subscription = null;
     _socket?.close();
     _socket = null;
+    await _releaseMulticastLock();
     _pruneTimer?.cancel();
     _pruneTimer = null;
     if (_isScanning) {
@@ -248,6 +265,16 @@ class DiscoveryService extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  Future<void> _releaseMulticastLock() async {
+    if (!_multicastLockHeld) return;
+    _multicastLockHeld = false;
+    try {
+      await _networkChannel.invokeMethod<void>('releaseMulticastLock');
+    } catch (error) {
+      _errorMessage = 'Could not release the Wi-Fi discovery lock: $error';
+    }
+  }
+
   @override
   void dispose() {
     _disposed = true;
@@ -257,6 +284,7 @@ class DiscoveryService extends ChangeNotifier {
     _subscription = null;
     _socket?.close();
     _socket = null;
+    unawaited(_releaseMulticastLock());
     super.dispose();
   }
 }

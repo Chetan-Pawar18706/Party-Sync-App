@@ -26,6 +26,8 @@ class BackgroundPlayback {
     if (!_isAndroid || _running) return;
     _running = true;
     try {
+      await _channel.invokeMethod<bool>('requestNotificationPermission');
+      if (!_running) return;
       await _channel.invokeMethod<void>('start');
     } on MissingPluginException {
       _running = false;

@@ -79,6 +79,29 @@ void main() {
   });
 
   group('SyncClock.handlePong', () {
+    test('waits for the first valid clock sample', () async {
+      final start = DateTime.utc(2026, 1, 1, 12);
+      var now = start;
+      final clock = SyncClock(now: () => now);
+      final sent = <int>[];
+      clock.start(sent.add);
+      addTearDown(clock.dispose);
+
+      var completed = false;
+      final waiting = clock.waitForFirstSample().then((_) {
+        completed = true;
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(completed, isFalse);
+
+      now = start.add(const Duration(milliseconds: 20));
+      clock.handlePong(sent.single, sent.single + 5010);
+      await waiting;
+
+      expect(clock.hasSample, isTrue);
+      expect(completed, isTrue);
+    });
+
     test('applies the offset and round-trip time from a real ping', () {
       final start = DateTime.utc(2026, 1, 1, 12);
       var now = start;

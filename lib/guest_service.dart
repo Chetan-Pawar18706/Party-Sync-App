@@ -63,6 +63,7 @@ class GuestService extends ChangeNotifier {
   bool _leaving = false;
   bool _disposed = false;
   int _downloadId = 0;
+  int _playbackCommandId = 0;
 
   RoomInfo? get room => _room;
   String get deviceName => _deviceName;
@@ -81,6 +82,7 @@ class GuestService extends ChangeNotifier {
   Future<void> connect(RoomInfo room, {required String deviceName}) async {
     if (_disposed) return;
 
+    _playbackCommandId++;
     _room = room;
     _deviceName = PartySyncProtocol.sanitizeToken(deviceName).isEmpty
         ? 'Guest'
@@ -203,6 +205,17 @@ class GuestService extends ChangeNotifier {
   }
 
   Future<void> _handleSongMessage(Map<String, dynamic> message) async {
+    final commandId = ++_playbackCommandId;
+    _cancelStartTimer();
+    try {
+      await _player?.pause();
+    } catch (error) {
+      _errorMessage = 'Could not stop the previous song: $error';
+      _notify();
+    }
+    await _setWakelock(false);
+    _downloadId++;
+
     final version = _asInt(message['v']);
     final nameValue = message['name'];
     final size = _asInt(message['size']) ?? 0;
@@ -213,6 +226,7 @@ class GuestService extends ChangeNotifier {
     _readyFallbackTimer?.cancel();
     final name = nameValue.trim();
     final cached = await _cachedFile(version);
+    if (commandId != _playbackCommandId || _leaving || _disposed) return;
     if (cached != null) {
       _track = TrackInfo(
         name: name,
@@ -221,6 +235,7 @@ class GuestService extends ChangeNotifier {
         size: size > 0 ? size : await cached.length(),
       );
       await _preparePlayer(cached.path);
+      if (commandId != _playbackCommandId || _leaving || _disposed) return;
       _status = GuestStatus.ready;
       _notify();
       _send(<String, Object?>{'t': 'ready', 'v': version});
@@ -369,11 +384,20 @@ class GuestService extends ChangeNotifier {
   }
 
   Future<void> _handlePlayMessage(Map<String, dynamic> message) async {
+    final commandId = ++_playbackCommandId;
     final startAtHostMs = _asInt(message['at']);
     final positionMs = _asInt(message['pos']) ?? 0;
     if (startAtHostMs == null) return;
     final path = _track?.path;
     if (path == null || path.isEmpty) return; // Still downloading.
+
+    await clock.waitForFirstSample();
+    if (commandId != _playbackCommandId ||
+        _leaving ||
+        _disposed ||
+        !clock.hasSample) {
+      return;
+    }
 
     // Cancel any pre-roll from a previous command before we start touching
     // the player.
@@ -395,6 +419,7 @@ class GuestService extends ChangeNotifier {
   }
 
   Future<void> _handlePauseMessage() async {
+    _playbackCommandId++;
     _cancelStartTimer();
     try {
       await _player?.pause();
@@ -409,6 +434,7 @@ class GuestService extends ChangeNotifier {
   }
 
   Future<void> _handleSeekMessage(Map<String, dynamic> message) async {
+    final commandId = ++_playbackCommandId;
     final positionMs = _asInt(message['pos']);
     if (positionMs == null) return;
     final at = _asInt(message['at']);
@@ -423,6 +449,13 @@ class GuestService extends ChangeNotifier {
         Duration(milliseconds: positionMs < 0 ? 0 : positionMs),
       );
       if (at != null) {
+        await clock.waitForFirstSample();
+        if (commandId != _playbackCommandId ||
+            _leaving ||
+            _disposed ||
+            !clock.hasSample) {
+          return;
+        }
         _schedulePlayback(player, at);
       }
     } catch (error) {
@@ -471,6 +504,7 @@ class GuestService extends ChangeNotifier {
   /// Host is not playing: park this device at the current position. Used when
   /// a guest joins or reconnects while the room is paused.
   Future<void> _handleStateMessage(Map<String, dynamic> message) async {
+    final commandId = ++_playbackCommandId;
     final positionMs = _asInt(message['pos']);
     final path = _track?.path;
     if (positionMs == null || path == null || path.isEmpty) return;
@@ -485,6 +519,13 @@ class GuestService extends ChangeNotifier {
       if (message['playing'] == true) {
         final at = _asInt(message['at']);
         if (at != null) {
+          await clock.waitForFirstSample();
+          if (commandId != _playbackCommandId ||
+              _leaving ||
+              _disposed ||
+              !clock.hasSample) {
+            return;
+          }
           _schedulePlayback(player, at);
           return;
         }
@@ -616,6 +657,7 @@ class GuestService extends ChangeNotifier {
   }
 
   void _onSocketClosed() {
+    _playbackCommandId++;
     _readyFallbackTimer?.cancel();
     _readyFallbackTimer = null;
     clock.stop();
@@ -737,6 +779,7 @@ class GuestService extends ChangeNotifier {
   /// Closes the connection and stops playback. Safe to call repeatedly.
   Future<void> leave() async {
     _leaving = true;
+    _playbackCommandId++;
     _downloadId++;
     _readyFallbackTimer?.cancel();
     _readyFallbackTimer = null;
@@ -813,6 +856,7 @@ class GuestService extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _leaving = true;
+    _playbackCommandId++;
     _downloadId++;
     clock.stop();
     _cancelStartTimer();

@@ -69,6 +69,8 @@ class SyncClock extends ChangeNotifier {
   int _pingsRemaining = 0;
   bool _running = false;
   bool _disposed = false;
+  bool _hasSample = false;
+  Completer<void> _firstSampleCompleter = Completer<void>();
 
   /// `hostClock - localClock`.
   Duration get offset => _offset;
@@ -78,6 +80,15 @@ class SyncClock extends ChangeNotifier {
 
   bool get isRunning => _running;
 
+  /// Whether this clock run has received a valid pong sample.
+  bool get hasSample => _hasSample;
+
+  /// Completes after the first valid pong in the current run.
+  Future<void> waitForFirstSample() async {
+    if (_hasSample) return;
+    await _firstSampleCompleter.future;
+  }
+
   /// Best guess of the current host time.
   DateTime hostNow() => _now().add(_offset);
 
@@ -86,6 +97,8 @@ class SyncClock extends ChangeNotifier {
   void start(void Function(int localMs) sendPing) {
     if (_disposed) return;
     stop();
+    _hasSample = false;
+    _firstSampleCompleter = Completer<void>();
     _sendPing = sendPing;
     _running = true;
     _startBurst();
@@ -135,6 +148,10 @@ class SyncClock extends ChangeNotifier {
       roundTripMs: rttMs,
       receivedLocalMs: localNowMs,
     );
+    if (!_hasSample) {
+      _hasSample = true;
+      _firstSampleCompleter.complete();
+    }
     _roundTripTime = Duration(milliseconds: rttMs);
     _notify();
   }
@@ -142,6 +159,10 @@ class SyncClock extends ChangeNotifier {
   /// Stops pinging but keeps the last offset/RTT (useful while reconnecting).
   void stop() {
     _running = false;
+    _hasSample = false;
+    if (!_firstSampleCompleter.isCompleted) {
+      _firstSampleCompleter.complete();
+    }
     _roundTimer?.cancel();
     _roundTimer = null;
     _pingTimer?.cancel();
@@ -156,6 +177,8 @@ class SyncClock extends ChangeNotifier {
     _offset = Duration.zero;
     _roundTripTime = Duration.zero;
     _bestRttMs = null;
+    _hasSample = false;
+    _firstSampleCompleter = Completer<void>();
     _notify();
   }
 

@@ -42,6 +42,7 @@ class HostService extends ChangeNotifier {
   Duration _position = Duration.zero;
   bool _isPlaying = false;
   bool _isRunning = false;
+  bool _completed = false;
   double _masterVolume = 0.8;
   int _nextGuestId = 1;
   bool _disposed = false;
@@ -129,6 +130,19 @@ class HostService extends ChangeNotifier {
       _notify();
     } catch (error) {
       _isRunning = false;
+      // Release anything that was created before the failure so a retry can
+      // bind port 8080 again instead of hitting "address already in use".
+      _advertiser?.stop();
+      _advertiser = null;
+      final server = _server;
+      _server = null;
+      if (server != null) {
+        try {
+          await server.close(force: true);
+        } catch (_) {
+          // Already closed.
+        }
+      }
       _setError(
         'Could not start the room on port ${PartySyncProtocol.httpPort}. '
         'Close any app that is already using that port and try again. '
@@ -138,9 +152,10 @@ class HostService extends ChangeNotifier {
   }
 
   Future<String?> _findLocalIp() async {
+    final addresses = <String>[];
     try {
       final wifiIp = await NetworkInfo().getWifiIP();
-      if (wifiIp != null && wifiIp.isNotEmpty) return wifiIp;
+      if (wifiIp != null && wifiIp.isNotEmpty) addresses.add(wifiIp);
     } catch (_) {
       // No Wi-Fi plugin support (e.g. Ethernet-only desktop): try interfaces.
     }
@@ -151,13 +166,28 @@ class HostService extends ChangeNotifier {
       );
       for (final interface in interfaces) {
         for (final address in interface.addresses) {
-          if (!address.isLoopback) return address.address;
+          if (!address.isLoopback) addresses.add(address.address);
         }
       }
     } catch (_) {
       // Leave the address unknown; it is only informational.
     }
-    return null;
+    for (final address in addresses) {
+      if (_isPrivateIpv4(address)) return address;
+    }
+    return addresses.isEmpty ? null : addresses.first;
+  }
+
+  bool _isPrivateIpv4(String address) {
+    final octets = address.split('.').map(int.tryParse).toList();
+    if (octets.length != 4 || octets.any((octet) => octet == null)) {
+      return false;
+    }
+    final first = octets[0]!;
+    final second = octets[1]!;
+    return first == 10 ||
+        (first == 192 && second == 168) ||
+        (first == 172 && second >= 16 && second <= 31);
   }
 
   /// Picks up the current system volume so the master slider starts where the
@@ -457,6 +487,7 @@ class HostService extends ChangeNotifier {
       _position = Duration.zero;
       _duration = null;
       _isPlaying = false;
+      _completed = false;
       _errorMessage = null;
       _cancelPlaybackTimers();
       await _setWakelock(false);
@@ -503,6 +534,12 @@ class HostService extends ChangeNotifier {
     if (target < Duration.zero) target = Duration.zero;
     final duration = _duration;
     if (duration != null && target > duration) target = duration;
+    if (_completed ||
+        (duration != null &&
+            duration > const Duration(milliseconds: 100) &&
+            target >= duration - const Duration(milliseconds: 100))) {
+      target = Duration.zero;
+    }
 
     try {
       _cancelPlaybackTimers();
@@ -512,6 +549,7 @@ class HostService extends ChangeNotifier {
       await player.pause();
       await player.seek(target);
       await player.setVolume(1.0);
+      _completed = false;
 
       final startAtMs =
           DateTime.now().millisecondsSinceEpoch +
@@ -695,7 +733,9 @@ class HostService extends ChangeNotifier {
       _notify();
     });
     _playerStateSubscription = player.playerStateStream.listen((state) {
+      if (state.playing) _completed = false;
       if (state.processingState == ProcessingState.completed) {
+        _completed = true;
         _cancelPlaybackTimers();
         unawaited(_setWakelock(false));
         if (_isPlaying) {

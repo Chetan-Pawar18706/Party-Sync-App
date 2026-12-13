@@ -28,7 +28,13 @@ abstract final class PartySyncProtocol {
   static const Duration syncInterval = Duration(seconds: 3);
 
   /// Seek this device only when it drifts further than this from the host.
-  static const int driftThresholdMs = 40;
+  static const int driftThresholdMs = 90;
+
+  /// WebSocket close reasons. They let a guest tell an intentional removal or
+  /// room shutdown apart from a network drop, so it only auto-reconnects after
+  /// a real connection failure.
+  static const String kickedCloseReason = 'Removed by the host';
+  static const String roomClosedCloseReason = 'Room closed';
 
   /// `PARTYSYNC1|8080|RoomName|HostName`
   static String beacon({
@@ -215,6 +221,32 @@ abstract final class DeviceIdentity {
     }
     return 'My device';
   }
+}
+
+/// What a guest should do after its WebSocket closes.
+enum GuestDisconnectAction {
+  /// Network drop or host crash: retry automatically.
+  reconnect,
+
+  /// The host kicked this device: stop retrying.
+  removedByHost,
+
+  /// The host closed the room: stop retrying.
+  roomClosed,
+}
+
+/// Classifies a WebSocket close into the correct reconnect behaviour.
+GuestDisconnectAction classifyGuestDisconnect({
+  int? closeCode,
+  String? closeReason,
+}) {
+  if (closeReason == PartySyncProtocol.kickedCloseReason) {
+    return GuestDisconnectAction.removedByHost;
+  }
+  if (closeReason == PartySyncProtocol.roomClosedCloseReason) {
+    return GuestDisconnectAction.roomClosed;
+  }
+  return GuestDisconnectAction.reconnect;
 }
 
 String formatDuration(Duration value) {

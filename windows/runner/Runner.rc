@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.partysync" "\0"
-            VALUE "FileDescription", "party_sync" "\0"
+            VALUE "FileDescription", "Party Sync" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "party_sync" "\0"
+            VALUE "InternalName", "Party Sync" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.partysync. All rights reserved." "\0"
             VALUE "OriginalFilename", "party_sync.exe" "\0"
-            VALUE "ProductName", "party_sync" "\0"
+            VALUE "ProductName", "Party Sync" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

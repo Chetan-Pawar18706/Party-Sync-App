@@ -51,15 +51,25 @@ class _PartySyncAppState extends State<PartySyncApp> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF7C4DFF),
+      seedColor: const Color(0xFF6747D8),
+      secondary: const Color(0xFF20B99B),
+      tertiary: const Color(0xFFFFB454),
     );
 
     return MaterialApp(
       title: 'Party Sync',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
+        useMaterial3: true,
         colorScheme: colorScheme,
         scaffoldBackgroundColor: colorScheme.surface,
+        appBarTheme: AppBarTheme(
+          backgroundColor: colorScheme.surface,
+          foregroundColor: colorScheme.onSurface,
+          surfaceTintColor: Colors.transparent,
+          scrolledUnderElevation: 0,
+          titleSpacing: 16,
+        ),
       ),
       home: HomePage(
         hostService: _hostService,

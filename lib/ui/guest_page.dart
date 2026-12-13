@@ -53,9 +53,7 @@ class _GuestPageState extends State<GuestPage> {
         final guest = widget.guest;
         final error = guest.errorMessage;
         return Scaffold(
-          appBar: AppBar(
-            title: Text(widget.room.name, overflow: TextOverflow.ellipsis),
-          ),
+          appBar: AppBar(title: PartySyncTitle(title: widget.room.name)),
           body: SafeArea(
             child: Center(
               child: ConstrainedBox(
@@ -64,10 +62,7 @@ class _GuestPageState extends State<GuestPage> {
                   padding: const EdgeInsets.all(20),
                   children: [
                     if (error != null) ...[
-                      ErrorBanner(
-                        message: error,
-                        onDismiss: guest.clearError,
-                      ),
+                      ErrorBanner(message: error, onDismiss: guest.clearError),
                       const SizedBox(height: 12),
                     ],
                     _StatusCard(guest: guest, room: widget.room),
@@ -221,7 +216,7 @@ class _SongCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SectionTitle(title: 'Song'),
+          const SectionTitle(title: 'Song', icon: Icons.album_rounded),
           const SizedBox(height: 12),
           Text(
             track?.name ?? 'No song shared yet',
@@ -263,6 +258,7 @@ class _DelayTrimCard extends StatelessWidget {
         children: [
           SectionTitle(
             title: 'Delay trim',
+            icon: Icons.tune_rounded,
             subtitle:
                 'Positive values start this device earlier (useful when it '
                 'sounds behind); negative values start it later.',
@@ -288,9 +284,8 @@ class _DelayTrimCard extends StatelessWidget {
             divisions: 120,
             label: formatSignedMs(value),
             onChanged: (next) => unawaited(guest.setDelayTrim(next)),
-            onChangeEnd: (next) => unawaited(
-              guest.setDelayTrim(next, persist: true),
-            ),
+            onChangeEnd: (next) =>
+                unawaited(guest.setDelayTrim(next, persist: true)),
           ),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -332,6 +327,7 @@ class _DetailsCard extends StatelessWidget {
       child: ExpansionTile(
         shape: const Border(),
         collapsedShape: const Border(),
+        leading: const Icon(Icons.info_outline_rounded),
         title: const Text('Details'),
         subtitle: Text(
           'Clock offset, round-trip time and connection info',
@@ -360,9 +356,7 @@ class _DetailsCard extends StatelessWidget {
           ),
           InfoRow(
             label: 'Cached copy',
-            value: guest.cachedVersion == guest.track?.version
-                ? 'Yes'
-                : 'No',
+            value: guest.cachedVersion == guest.track?.version ? 'Yes' : 'No',
           ),
         ],
       ),

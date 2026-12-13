@@ -123,7 +123,7 @@ class _JoinPageState extends State<JoinPage> {
         final error = discovery.errorMessage;
 
         return Scaffold(
-          appBar: AppBar(title: const Text('Join a room')),
+          appBar: AppBar(title: const PartySyncTitle(title: 'Join a room')),
           body: SafeArea(
             child: Center(
               child: ConstrainedBox(
@@ -137,6 +137,7 @@ class _JoinPageState extends State<JoinPage> {
                         children: [
                           const SectionTitle(
                             title: 'Connect with an IP address',
+                            icon: Icons.lan_rounded,
                             subtitle:
                                 'Use this when the host room does not appear '
                                 'in the list below.',
@@ -173,6 +174,7 @@ class _JoinPageState extends State<JoinPage> {
                         children: [
                           SectionTitle(
                             title: 'Rooms on your Wi-Fi',
+                            icon: Icons.wifi_tethering_rounded,
                             subtitle: discovery.isScanning
                                 ? 'Listening for hosts on UDP port '
                                       '${PartySyncProtocol.discoveryPort}.'
@@ -209,10 +211,11 @@ class _JoinPageState extends State<JoinPage> {
                                   'after 4 seconds without a heartbeat.',
                             )
                           else
-                            for (final room in rooms) _RoomTile(
-                              room: room,
-                              onTap: _joining ? null : () => _join(room),
-                            ),
+                            for (final room in rooms)
+                              _RoomTile(
+                                room: room,
+                                onTap: _joining ? null : () => _join(room),
+                              ),
                         ],
                       ),
                     ),
@@ -247,14 +250,14 @@ class _RoomTile extends StatelessWidget {
         side: BorderSide(color: scheme.outlineVariant),
       ),
       child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(
-          horizontal: 16,
-          vertical: 6,
-        ),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         leading: CircleAvatar(
-          backgroundColor: scheme.secondaryContainer,
-          child: Icon(Icons.wifi, color: scheme.onSecondaryContainer),
+          backgroundColor: scheme.primaryContainer,
+          child: Icon(
+            Icons.graphic_eq_rounded,
+            color: scheme.onPrimaryContainer,
+          ),
         ),
         title: Text(
           room.name,

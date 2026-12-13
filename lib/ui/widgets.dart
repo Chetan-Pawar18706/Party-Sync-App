@@ -1,5 +1,41 @@
 import 'package:material_ui/material_ui.dart';
 
+class PartySyncMark extends StatelessWidget {
+  const PartySyncMark({super.key, this.size = 40});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Image.asset(
+      'assets/brand/party_sync_mark.png',
+      width: size,
+      height: size,
+      fit: BoxFit.contain,
+      semanticLabel: 'Party Sync',
+    );
+  }
+}
+
+class PartySyncTitle extends StatelessWidget {
+  const PartySyncTitle({super.key, required this.title});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        const PartySyncMark(size: 30),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
+      ],
+    );
+  }
+}
+
 /// A rounded, outlined surface used across every screen.
 class SectionCard extends StatelessWidget {
   const SectionCard({
@@ -32,19 +68,38 @@ class SectionTitle extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.trailing,
+    this.icon,
   });
 
   final String title;
   final String? subtitle;
   final Widget? trailing;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final subtitleText = subtitle;
+    final sectionIcon = icon;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (sectionIcon != null) ...[
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primaryContainer,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(
+              sectionIcon,
+              size: 21,
+              color: theme.colorScheme.onPrimaryContainer,
+            ),
+          ),
+          const SizedBox(width: 12),
+        ],
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -103,9 +158,8 @@ class ErrorBanner extends StatelessWidget {
           Expanded(
             child: Text(
               message,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: scheme.onErrorContainer,
-              ),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: scheme.onErrorContainer),
             ),
           ),
           if (onDismiss != null)
@@ -150,9 +204,8 @@ class WarningBanner extends StatelessWidget {
           Expanded(
             child: Text(
               message,
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: scheme.onTertiaryContainer,
-              ),
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: scheme.onTertiaryContainer),
             ),
           ),
         ],
@@ -180,7 +233,19 @@ class EmptyState extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 20),
       child: Column(
         children: [
-          Icon(icon, size: 40, color: theme.colorScheme.onSurfaceVariant),
+          Container(
+            width: 72,
+            height: 72,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.secondaryContainer,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              icon,
+              size: 32,
+              color: theme.colorScheme.onSecondaryContainer,
+            ),
+          ),
           const SizedBox(height: 12),
           Text(
             title,

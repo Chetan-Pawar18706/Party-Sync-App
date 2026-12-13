@@ -103,22 +103,40 @@ class _HomePageState extends State<HomePage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  const Center(child: PartySyncMark(size: 96)),
+                  const SizedBox(height: 18),
                   Center(
                     child: Container(
-                      width: 88,
-                      height: 88,
-                      decoration: BoxDecoration(
-                        color: scheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(28),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
                       ),
-                      child: Icon(
-                        Icons.speaker_group_rounded,
-                        size: 44,
-                        color: scheme.onPrimaryContainer,
+                      decoration: BoxDecoration(
+                        color: scheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(24),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.graphic_eq_rounded,
+                            size: 16,
+                            color: scheme.onSecondaryContainer,
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            'MUSIC, IN PERFECT SYNC',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSecondaryContainer,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 14),
                   Text(
                     'Party Sync',
                     textAlign: TextAlign.center,
@@ -128,15 +146,15 @@ class _HomePageState extends State<HomePage> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Play the same song on every device — in sync, '
-                    'over your Wi-Fi.',
+                    'One song. Every speaker. Perfectly together over Wi-Fi.',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 24),
                   SectionCard(
+                    padding: const EdgeInsets.all(24),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -164,7 +182,7 @@ class _HomePageState extends State<HomePage> {
                         const SizedBox(height: 20),
                         FilledButton.icon(
                           onPressed: _createRoom,
-                          icon: const Icon(Icons.wifi_tethering),
+                          icon: const Icon(Icons.graphic_eq_rounded),
                           label: const Text('Create Room (Host)'),
                           style: FilledButton.styleFrom(
                             minimumSize: const Size.fromHeight(64),
@@ -174,7 +192,7 @@ class _HomePageState extends State<HomePage> {
                         const SizedBox(height: 12),
                         FilledButton.tonalIcon(
                           onPressed: _joinRoom,
-                          icon: const Icon(Icons.group_add_outlined),
+                          icon: const Icon(Icons.headphones_rounded),
                           label: const Text('Join Room'),
                           style: FilledButton.styleFrom(
                             minimumSize: const Size.fromHeight(64),
@@ -214,18 +232,26 @@ class _Feature extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 15, color: theme.colorScheme.onSurfaceVariant),
-        const SizedBox(width: 5),
-        Text(
-          label,
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: theme.colorScheme.secondary),
+          const SizedBox(width: 7),
+          Text(
+            label,
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

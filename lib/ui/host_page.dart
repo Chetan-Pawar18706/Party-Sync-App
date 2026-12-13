@@ -104,9 +104,7 @@ class _HostPageState extends State<HostPage> {
         ];
 
         return Scaffold(
-          appBar: AppBar(
-            title: Text(host.roomName, overflow: TextOverflow.ellipsis),
-          ),
+          appBar: AppBar(title: PartySyncTitle(title: host.roomName)),
           body: SafeArea(
             child: Center(
               child: ConstrainedBox(
@@ -186,6 +184,7 @@ class _NowPlayingCard extends StatelessWidget {
         children: [
           SectionTitle(
             title: 'Now playing',
+            icon: Icons.graphic_eq_rounded,
             subtitle: host.isRunning
                 ? 'Hosted by ${host.hostName}${ip == null ? '' : ' · $ip'}'
                 : 'Starting the room…',
@@ -267,9 +266,7 @@ class _NowPlayingCard extends StatelessWidget {
                 label: const Text('Resume'),
               ),
               OutlinedButton.icon(
-                onPressed: hasTrack
-                    ? () => unawaited(host.restart())
-                    : null,
+                onPressed: hasTrack ? () => unawaited(host.restart()) : null,
                 icon: const Icon(Icons.replay),
                 label: const Text('Restart'),
               ),
@@ -288,10 +285,7 @@ class _NowPlayingCard extends StatelessWidget {
               ),
             ],
           ),
-          Slider(
-            value: host.masterVolume,
-            onChanged: host.setMasterVolume,
-          ),
+          Slider(value: host.masterVolume, onChanged: host.setMasterVolume),
           FilledButton.tonalIcon(
             onPressed: host.setMaxVolumeForAll,
             icon: const Icon(Icons.volume_up),
@@ -323,6 +317,7 @@ class _DevicesCard extends StatelessWidget {
         children: [
           SectionTitle(
             title: 'Devices',
+            icon: Icons.devices_rounded,
             subtitle: '$ready of $total ready',
             trailing: Icon(
               Icons.groups_outlined,
@@ -413,9 +408,7 @@ class _DeviceTile extends StatelessWidget {
                         height: 8,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: device.ready
-                              ? Colors.green
-                              : scheme.outline,
+                          color: device.ready ? Colors.green : scheme.outline,
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -447,9 +440,7 @@ class _DeviceTile extends StatelessWidget {
             IconButton(
               tooltip: device.muted ? 'Unmute' : 'Mute',
               onPressed: () => host.toggleDeviceMute(device.id),
-              icon: Icon(
-                device.muted ? Icons.volume_off : Icons.volume_up,
-              ),
+              icon: Icon(device.muted ? Icons.volume_off : Icons.volume_up),
             ),
             Expanded(
               child: Slider(

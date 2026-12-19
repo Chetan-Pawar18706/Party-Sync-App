@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../discovery.dart';
@@ -11,7 +12,6 @@ import 'host_page.dart';
 import 'join_page.dart';
 import 'widgets.dart';
 
-/// Landing screen: pick a device name, then host or join a room.
 class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
@@ -38,6 +38,7 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     unawaited(_loadDeviceName());
+    unawaited(widget.discoveryService.start());
   }
 
   Future<void> _loadDeviceName() async {
@@ -52,6 +53,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    unawaited(widget.discoveryService.stop());
     _nameController.dispose();
     super.dispose();
   }
@@ -62,6 +64,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _createRoom() {
+    HapticFeedback.lightImpact();
     final name = _deviceName;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -74,7 +77,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  void _joinRoom() {
+  void _joinRoom([RoomInfo? room]) {
+    HapticFeedback.lightImpact();
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => JoinPage(
@@ -82,6 +86,7 @@ class _HomePageState extends State<HomePage> {
           guest: widget.guestService,
           clock: widget.syncClock,
           deviceName: _deviceName,
+          initialRoom: room,
         ),
       ),
     );
@@ -98,66 +103,52 @@ class _HomePageState extends State<HomePage> {
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460),
+              constraints: const BoxConstraints(maxWidth: 560),
               child: Column(
-                mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Center(child: PartySyncMark(size: 96)),
-                  const SizedBox(height: 18),
-                  Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.secondaryContainer,
-                        borderRadius: BorderRadius.circular(24),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.graphic_eq_rounded,
-                            size: 16,
-                            color: scheme.onSecondaryContainer,
-                          ),
-                          const SizedBox(width: 7),
-                          Text(
-                            'MUSIC, IN PERFECT SYNC',
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: scheme.onSecondaryContainer,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 0.8,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
+                  const Center(child: PartySyncMark(size: 88)),
+                  const SizedBox(height: 20),
                   Text(
                     'Party Sync',
                     textAlign: TextAlign.center,
-                    style: theme.textTheme.headlineMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    ),
+                    style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'One song. Every speaker. Perfectly together over Wi-Fi.',
+                    'Play the same song on every device, perfectly in sync.',
                     textAlign: TextAlign.center,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
+                    style: theme.textTheme.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
                   ),
-                  const SizedBox(height: 24),
-                  SectionCard(
-                    padding: const EdgeInsets.all(24),
+                  const SizedBox(height: 28),
+                  _ActionCard(
+                    icon: Icons.add_circle_outline_rounded,
+                    title: 'Create room',
+                    subtitle: 'Host music and control every connected device.',
+                    color: scheme.primary,
+                    filled: true,
+                    onTap: _createRoom,
+                  ),
+                  const SizedBox(height: 12),
+                  _ActionCard(
+                    icon: Icons.wifi_tethering_rounded,
+                    title: 'Join room',
+                    subtitle: 'Connect to a nearby room and listen in sync.',
+                    color: scheme.primary,
+                    filled: false,
+                    onTap: () => _joinRoom(),
+                  ),
+                  const SizedBox(height: 20),
+                  AppCard(
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        const SectionLabel(
+                          title: 'Your device',
+                          subtitle: 'This name is shown to the host and other guests.',
+                        ),
+                        const SizedBox(height: 16),
                         TextField(
                           controller: _nameController,
                           textInputAction: TextInputAction.done,
@@ -171,47 +162,51 @@ class _HomePageState extends State<HomePage> {
                                     child: SizedBox(
                                       width: 18,
                                       height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
+                                      child: CircularProgressIndicator(strokeWidth: 2),
                                     ),
                                   )
                                 : null,
                           ),
                         ),
-                        const SizedBox(height: 20),
-                        FilledButton.icon(
-                          onPressed: _createRoom,
-                          icon: const Icon(Icons.graphic_eq_rounded),
-                          label: const Text('Create Room (Host)'),
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size.fromHeight(64),
-                            textStyle: theme.textTheme.titleMedium,
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        FilledButton.tonalIcon(
-                          onPressed: _joinRoom,
-                          icon: const Icon(Icons.headphones_rounded),
-                          label: const Text('Join Room'),
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size.fromHeight(64),
-                            textStyle: theme.textTheme.titleMedium,
-                          ),
-                        ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 20),
-                  const Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 16,
-                    runSpacing: 8,
-                    children: [
-                      _Feature(icon: Icons.wifi, label: 'Local Wi-Fi'),
-                      _Feature(icon: Icons.cloud_off, label: 'No internet'),
-                      _Feature(icon: Icons.lock_outline, label: 'No accounts'),
-                    ],
+                  const SizedBox(height: 24),
+                  SectionLabel(
+                    title: 'Rooms nearby',
+                    subtitle: 'Discovered automatically on your Wi-Fi or hotspot.',
+                    trailing: TextButton.icon(
+                      onPressed: () {
+                        HapticFeedback.lightImpact();
+                        unawaited(widget.discoveryService.rescan());
+                      },
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Scan'),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  ListenableBuilder(
+                    listenable: widget.discoveryService,
+                    builder: (context, _) {
+                      final rooms = widget.discoveryService.rooms;
+                      if (rooms.isEmpty) {
+                        return const AppCard(
+                          child: EmptyState(
+                            icon: Icons.wifi_find_rounded,
+                            title: 'No rooms found',
+                            message: 'Make sure you are on the same Wi-Fi or hotspot, or join by IP.',
+                          ),
+                        );
+                      }
+                      return Column(
+                        children: [
+                          for (final room in rooms) ...[
+                            _RoomCard(room: room, onTap: () => _joinRoom(room)),
+                            const SizedBox(height: 12),
+                          ],
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),
@@ -223,34 +218,129 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-class _Feature extends StatelessWidget {
-  const _Feature({required this.icon, required this.label});
+class _ActionCard extends StatelessWidget {
+  const _ActionCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.color,
+    required this.filled,
+    required this.onTap,
+  });
 
   final IconData icon;
-  final String label;
+  final String title;
+  final String subtitle;
+  final Color color;
+  final bool filled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = filled ? scheme.primary : scheme.surface;
+    final fg = filled ? scheme.onPrimary : scheme.onSurface;
+    final sub = filled ? scheme.onPrimary.withValues(alpha: 0.82) : scheme.onSurfaceVariant;
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: filled ? scheme.primary : scheme.outlineVariant),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: filled ? scheme.onPrimary.withValues(alpha: 0.16) : scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(icon, color: filled ? scheme.onPrimary : scheme.primary),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: Theme.of(context).textTheme.titleMedium?.copyWith(color: fg)),
+                    const SizedBox(height: 4),
+                    Text(subtitle, style: Theme.of(context).textTheme.bodySmall?.copyWith(color: sub)),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Icon(Icons.chevron_right_rounded, color: sub),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RoomCard extends StatelessWidget {
+  const _RoomCard({required this.room, required this.onTap});
+
+  final RoomInfo room;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: theme.colorScheme.outlineVariant),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 16, color: theme.colorScheme.secondary),
-          const SizedBox(width: 7),
-          Text(
-            label,
-            style: theme.textTheme.labelMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
+    final scheme = theme.colorScheme;
+    return Material(
+      color: scheme.surface,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: scheme.outlineVariant),
           ),
-        ],
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: scheme.secondaryContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(Icons.speaker_group_outlined, color: scheme.secondary),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(room.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${room.hostName} ? ${room.hostIp}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              StatusChip(label: 'Live', color: scheme.secondary, background: scheme.secondaryContainer, icon: Icons.circle),
+              const SizedBox(width: 4),
+              Icon(Icons.chevron_right_rounded, color: scheme.onSurfaceVariant),
+            ],
+          ),
+        ),
       ),
     );
   }

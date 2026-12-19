@@ -6,6 +6,7 @@ import 'guest_service.dart';
 import 'host_service.dart';
 import 'sync_clock.dart';
 import 'ui/home_page.dart';
+import 'ui/theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -50,27 +51,12 @@ class _PartySyncAppState extends State<PartySyncApp> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = ColorScheme.fromSeed(
-      seedColor: const Color(0xFF6747D8),
-      secondary: const Color(0xFF20B99B),
-      tertiary: const Color(0xFFFFB454),
-    );
-
     return MaterialApp(
       title: 'Party Sync',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: colorScheme,
-        scaffoldBackgroundColor: colorScheme.surface,
-        appBarTheme: AppBarTheme(
-          backgroundColor: colorScheme.surface,
-          foregroundColor: colorScheme.onSurface,
-          surfaceTintColor: Colors.transparent,
-          scrolledUnderElevation: 0,
-          titleSpacing: 16,
-        ),
-      ),
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      themeMode: ThemeMode.system,
       home: HomePage(
         hostService: _hostService,
         guestService: _guestService,

@@ -9,9 +9,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('Party Sync'), findsOneWidget);
-    expect(find.text('Create Room (Host)'), findsOneWidget);
-    expect(find.text('Join Room'), findsOneWidget);
+    expect(find.text('Party Sync'), findsWidgets);
+    expect(find.text('Create room'), findsOneWidget);
+    expect(find.text('Join room'), findsOneWidget);
     expect(find.text('Device name'), findsOneWidget);
   });
 }

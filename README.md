@@ -18,10 +18,18 @@ cloud services or databases are used.
 
 - **Host:** pick a song, see connected devices, play/pause/seek, set a master
   volume for every device, and control each device's volume or mute separately.
+  Picking another song stages it; the current song keeps playing until every
+  guest has the new file and the host presses **Play new song**.
 - **Guests:** find rooms automatically over UDP broadcast, or connect by IP.
-  Each guest has a −300…+300 ms delay trim to fine-tune its timing.
-- **Sync:** NTP-style clock sync, a shared scheduled start with a 1.5 s
-  lead-in, and automatic drift correction while playing.
+  Each guest has a −1000…+1000 ms delay trim in 5 ms steps, saved per device
+  and audio route.
+- **Sync V2:** one monotonic stopwatch drives every schedule; 12 pings 80 ms
+  apart every 10 s, high-RTT samples are discarded and the offset is the median
+  of the best three. Starts use a muted 350 ms warm start and a 2 s shared
+  instant. Playback reports drift every 2 s and corrects with bounded speed
+  changes or a seek.
+- **Calibration:** host **Calibrate all** / **Test beat** and guest
+  **Calibrate this device** use a click track and the microphone.
 - **Background audio (Android):** a foreground service keeps playback and the
   sync timers alive when the screen is off.
 
@@ -179,15 +187,35 @@ device-to-device traffic.
    The first join downloads the song, so it can take a moment.
 5. **Play.** Press **Play** on the host. All three devices should start within
    a few tens of milliseconds of each other.
-6. **Adjust each guest.** If one device sounds early or late, use that guest's
+6. **Watch sync health.** Guest Details shows offset, RTT, jitter, drift and
+   the output route. On the host, device tiles show green (<30 ms), amber
+   (30–80 ms) or red (>80 ms) drift. A red device is re-synced automatically
+   after 5 s, or use its **Re-sync** button immediately.
+7. **Stage a new song.** While the first song is playing, pick another file on
+   the host. Both guests should keep playing the first song; their guest cards
+   show `Next song: ... downloading N%` and then `Next song ready: ...`. The
+   host banner shows `x of y devices have it`. **Play new song** stays disabled
+   until all devices are ready, then reads **Every device has the new song**.
+   All three devices switch at the same instant. **Cancel** drops the staged
+   song without stopping playback.
+8. **Calibrate.** Use **Calibrate all** (or **Calibrate this device** on one
+   guest) and grant microphone access when prompted. Use the phone speaker for
+   the first pass — Bluetooth adds its own delay. Keep the trim if calibration
+   cannot find at least five clear clicks. **Test beat** plays the same click
+   track without recording.
+9. **Adjust each guest.** If one device sounds early or late, use that guest's
    **Delay trim** slider:
    - **positive** values start that device **earlier**,
    - **negative** values start it **later**.
-   Adjust in small steps (10–20 ms) and listen for the beat lining up. The trim
-   is saved on that device and is also used by drift correction.
-7. **Stress it.** Pause, resume, seek, and let it play for several minutes.
-   Devices should stay aligned thanks to the periodic drift correction. Also
-   try turning a guest's screen off to verify background playback on Android.
+   Adjust in small steps (5–20 ms) and listen for the beat lining up. The trim
+   is saved on that device and audio route and is also used by drift correction.
+   Turning on Bluetooth or wired headphones shows **Output changed - calibrate
+   again**.
+10. **Stress it.** Pause, resume, seek, and let it play for several minutes.
+    Devices should stay aligned thanks to the periodic drift correction. Also
+    try turning a guest's screen off to verify background playback on Android.
+    Enable **Debug sync log** in guest Details to record offset, RTT, drift and
+    corrections.
 
 ---
 
@@ -246,7 +274,7 @@ permissions:
 - `CHANGE_WIFI_MULTICAST_STATE` (receive UDP room beacons)
 - `NEARBY_WIFI_DEVICES` (Android 13+, discovery without location access)
 - `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_MEDIA_PLAYBACK`
-- `POST_NOTIFICATIONS`, `WAKE_LOCK`
+- `POST_NOTIFICATIONS`, `WAKE_LOCK`, `RECORD_AUDIO` (optional tap-to-calibrate)
 
 `android:usesCleartextTraffic="true"` is required because the host serves the
 song over plain HTTP on the LAN.
@@ -303,14 +331,17 @@ unaffected either way.
 - **Discovery is same-subnet only.** UDP broadcast does not cross subnets,
   VLANs, VPNs or networks with client isolation. Manual IP entry is the
   fallback.
-- **One song at a time.** There is no queue or playlist; switching songs
-  re-downloads on every guest.
+- **One active plus one staged song.** There is no full queue/playlist; a newly
+  picked song is staged while playback continues, then replaces the current
+  song when started.
 - **The host is the clock and the server.** Closing the host app ends the room.
 - **Host file is referenced in place.** The song is streamed from its original
   path; it is not copied into app storage.
 - **Sync is as good as the network and audio hardware.** Clock offset is
-  measured per connection; the drift threshold is 40 ms. Bluetooth output
-  latency is not compensated automatically, only by the manual delay trim.
+  measured per connection; drift up to 15 ms is ignored, 15–250 ms is corrected
+  with speed changes, and more than 250 ms triggers a seek. Bluetooth output
+  latency is measured only when you run calibration; the result is saved for
+  that audio route.
 - **Volume behavior varies by OS/OEM.** Master volume uses the system volume;
   per-device volume uses the player volume. Mute semantics differ between
   Windows and Android.
@@ -341,8 +372,9 @@ unaffected either way.
 lib/
   main.dart                  app bootstrap and theme
   models.dart                protocol constants and models
-  sync_clock.dart            NTP-style clock offset measurement
-  sync_logic.dart            pure scheduling/drift formulas
+  sync_clock.dart            monotonic NTP-style clock measurement
+  sync_logic.dart            pure scheduling/drift/staged-song helpers
+  audio_calibration.dart     click track, mic recorder and delay analysis
   host_service.dart          HTTP/WebSocket/UDP host, transport and volume
   guest_service.dart         discovery client, download, scheduled playback
   discovery.dart             UDP room advertiser and listener

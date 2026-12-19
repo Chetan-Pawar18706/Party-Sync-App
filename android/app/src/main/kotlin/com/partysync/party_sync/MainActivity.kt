@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
@@ -12,6 +14,7 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val channelName = "party_sync/background"
+    private val routeChannelName = "party_sync/audio_route"
     private val notificationPermissionRequestCode = 4546
     private var notificationPermissionResult: MethodChannel.Result? = null
 
@@ -108,6 +111,38 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, routeChannelName)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "currentRoute") {
+                    result.success(currentAudioRoute())
+                } else {
+                    result.notImplemented()
+                }
+            }
+    }
+
+    private fun currentAudioRoute(): String {
+        val manager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return "default"
+        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        return when {
+            outputs.any {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            } -> "bluetooth"
+
+            outputs.any {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+            } -> "wired"
+
+            outputs.any { it.type == AudioDeviceInfo.TYPE_SPEAKER } -> "speaker"
+
+            else -> "default"
+        }
     }
 
     @Deprecated("Deprecated in Android")

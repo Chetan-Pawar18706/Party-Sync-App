@@ -1,16 +1,6 @@
-/// Pure timing helpers shared by the guest scheduler and its unit tests.
-///
-/// The host is the single source of truth for time and playback position. A
-/// guest converts a host-clock instant into its own local clock with the offset
-/// measured by `SyncClock`, then optionally shifts it by the user's delay trim.
+/// Pure timing/helpers for sync and staged-song logic.
 library;
 
-/// Local wall-clock time (ms) at which this device should call `play()`.
-///
-/// [startAtHostMs] is the shared instant on the host clock, [offsetMs] is
-/// `hostClock - localClock`, and [trimMs] is the per-device delay trim
-/// (`-300..+300`). A positive trim starts this device earlier, so its sound
-/// reaches the listeners sooner.
 int localStartMsFor({
   required int startAtHostMs,
   required int offsetMs,
@@ -19,10 +9,6 @@ int localStartMsFor({
   return startAtHostMs - offsetMs - trimMs.round();
 }
 
-/// Position (ms) this device should be at locally, given a host sample.
-///
-/// [hostMs] and [hostPositionMs] are the host's clock and song position at the
-/// moment the sample was taken; [localNowMs] is the guest's clock now.
 int expectedPositionMsFor({
   required int hostMs,
   required int hostPositionMs,
@@ -34,12 +20,152 @@ int expectedPositionMsFor({
   return hostPositionMs + hostElapsedMs + trimMs.round();
 }
 
-/// Whether the local player is far enough from the expected position to need a
-/// corrective seek. Drift up to and including [thresholdMs] is tolerated.
 bool needsDriftCorrection({
   required int actualPositionMs,
   required int expectedMs,
   required int thresholdMs,
 }) {
   return (actualPositionMs - expectedMs).abs() > thresholdMs;
+}
+
+enum DriftActionType { none, smooth, seek }
+
+class DriftDecision {
+  const DriftDecision(this.type, {this.speed = 1.0});
+  final DriftActionType type;
+  final double speed;
+}
+
+class DriftController {
+  double _speed = 1.0;
+  int _sameDirectionSamples = 0;
+  int _lastSign = 0;
+
+  double get speed => _speed;
+
+  DriftDecision evaluate({
+    required int driftMs,
+    bool canChangeSpeed = true,
+    int smoothThresholdMs = 15,
+    int seekThresholdMs = 250,
+  }) {
+    final abs = driftMs.abs();
+    if (abs <= smoothThresholdMs) {
+      _sameDirectionSamples = 0;
+      _lastSign = 0;
+      final changed = _speed != 1.0;
+      _speed = 1.0;
+      return DriftDecision(changed ? DriftActionType.smooth : DriftActionType.none, speed: 1.0);
+    }
+    if (abs > seekThresholdMs) {
+      _sameDirectionSamples = 0;
+      _lastSign = 0;
+      _speed = 1.0;
+      return const DriftDecision(DriftActionType.seek, speed: 1.0);
+    }
+
+    final sign = driftMs > 0 ? 1 : -1;
+    if (sign == _lastSign) {
+      _sameDirectionSamples++;
+    } else {
+      _lastSign = sign;
+      _sameDirectionSamples = 1;
+    }
+
+    if (!canChangeSpeed) {
+      if (_sameDirectionSamples >= 2) {
+        _sameDirectionSamples = 0;
+        return const DriftDecision(DriftActionType.seek, speed: 1.0);
+      }
+      return const DriftDecision(DriftActionType.none, speed: 1.0);
+    }
+
+    // Positive drift means actual is ahead of expected: slow down.
+    final magnitude = ((abs - smoothThresholdMs) / (seekThresholdMs - smoothThresholdMs)).clamp(0.0, 1.0);
+    final delta = 0.01 + (0.02 * magnitude);
+    _speed = (1.0 - (sign * delta)).clamp(0.97, 1.03);
+    return DriftDecision(DriftActionType.smooth, speed: _speed);
+  }
+
+  void reset() {
+    _speed = 1.0;
+    _sameDirectionSamples = 0;
+    _lastSign = 0;
+  }
+}
+
+bool isNewerCommand(int incomingSeq, int lastSeq) => incomingSeq > lastSeq;
+
+class StagedSongState<T> {
+  T? current;
+  T? pending;
+  final Set<String> currentReadyIds = <String>{};
+  final Set<String> pendingReadyIds = <String>{};
+
+  bool get hasPending => pending != null;
+
+  void setCurrent(T value, {Iterable<String> readyIds = const []}) {
+    current = value;
+    currentReadyIds
+      ..clear()
+      ..addAll(readyIds);
+  }
+
+  void stage(T value) {
+    pending = value;
+    pendingReadyIds.clear();
+  }
+
+  void markCurrentReady(String id) => currentReadyIds.add(id);
+  void markPendingReady(String id) => pendingReadyIds.add(id);
+
+  bool hasCurrentFor(String id) => currentReadyIds.contains(id);
+  bool hasPendingFor(String id) => pendingReadyIds.contains(id);
+
+  bool canStartPending(Iterable<String> connectedIds) {
+    if (pending == null) return false;
+    final ids = connectedIds.toList();
+    if (ids.isEmpty) return false;
+    for (final id in ids) {
+      if (!pendingReadyIds.contains(id)) return false;
+    }
+    return true;
+  }
+
+  int pendingReadyCount(Iterable<String> connectedIds) {
+    var count = 0;
+    for (final id in connectedIds) {
+      if (pendingReadyIds.contains(id)) count++;
+    }
+    return count;
+  }
+
+  T? promotePending() {
+    final next = pending;
+    if (next == null) return null;
+    current = next;
+    currentReadyIds
+      ..clear()
+      ..addAll(pendingReadyIds);
+    pending = null;
+    pendingReadyIds.clear();
+    return next;
+  }
+
+  void cancelPending() {
+    pending = null;
+    pendingReadyIds.clear();
+  }
+
+  void removeDevice(String id) {
+    currentReadyIds.remove(id);
+    pendingReadyIds.remove(id);
+  }
+
+  void clear() {
+    current = null;
+    pending = null;
+    currentReadyIds.clear();
+    pendingReadyIds.clear();
+  }
 }

@@ -137,4 +137,100 @@ void main() {
       );
     });
   });
+
+  group('DriftController', () {
+    test('does nothing at or below 15 ms', () {
+      final controller = DriftController();
+      final decision = controller.evaluate(driftMs: 15);
+      expect(decision.type, DriftActionType.none);
+      expect(controller.speed, 1.0);
+    });
+
+    test('smooths 15-250 ms with a bounded speed', () {
+      final controller = DriftController();
+      final slow = controller.evaluate(driftMs: 120);
+      expect(slow.type, DriftActionType.smooth);
+      expect(slow.speed, inInclusiveRange(0.97, 1.03));
+      expect(slow.speed, lessThan(1.0));
+
+      final fast = controller.evaluate(driftMs: -120);
+      expect(fast.type, DriftActionType.smooth);
+      expect(fast.speed, greaterThan(1.0));
+    });
+
+    test('seeks immediately beyond 250 ms', () {
+      final controller = DriftController();
+      final decision = controller.evaluate(driftMs: 400);
+      expect(decision.type, DriftActionType.seek);
+      expect(controller.speed, 1.0);
+    });
+
+    test('falls back to a seek after two same-direction samples when speed is locked', () {
+      final controller = DriftController();
+      expect(
+        controller.evaluate(driftMs: 60, canChangeSpeed: false).type,
+        DriftActionType.none,
+      );
+      expect(
+        controller.evaluate(driftMs: 70, canChangeSpeed: false).type,
+        DriftActionType.seek,
+      );
+    });
+  });
+
+  group('isNewerCommand', () {
+    test('older commands cannot override newer ones', () {
+      expect(isNewerCommand(11, 10), isTrue);
+      expect(isNewerCommand(10, 10), isFalse);
+      expect(isNewerCommand(9, 10), isFalse);
+    });
+  });
+
+  group('StagedSongState', () {
+    test('stages a song without replacing the current one', () {
+      final state = StagedSongState<String>()
+        ..setCurrent('now')
+        ..stage('next');
+      expect(state.current, 'now');
+      expect(state.pending, 'next');
+      expect(state.hasPending, isTrue);
+    });
+
+    test('canStartPending with 0, 1 and 3 guests', () {
+      final state = StagedSongState<String>()
+        ..setCurrent('now')
+        ..stage('next');
+
+      expect(state.canStartPending(const []), isFalse);
+
+      state.markPendingReady('guest-1');
+      expect(state.canStartPending(const ['guest-1']), isTrue);
+      expect(state.canStartPending(const ['guest-1', 'guest-2']), isFalse);
+
+      state.markPendingReady('guest-2');
+      state.markPendingReady('guest-3');
+      expect(
+        state.canStartPending(const ['guest-1', 'guest-2', 'guest-3']),
+        isTrue,
+      );
+      expect(state.pendingReadyCount(const ['guest-1', 'guest-2', 'guest-3']), 3);
+    });
+
+    test('cancel and promote both clear the staged song', () {
+      final state = StagedSongState<String>()
+        ..setCurrent('now')
+        ..stage('next')
+        ..markPendingReady('guest-1');
+      state.cancelPending();
+      expect(state.hasPending, isFalse);
+      expect(state.current, 'now');
+
+      state
+        ..stage('third')
+        ..markPendingReady('guest-1');
+      expect(state.promotePending(), 'third');
+      expect(state.current, 'third');
+      expect(state.hasPending, isFalse);
+    });
+  });
 }

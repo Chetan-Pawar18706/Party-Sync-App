@@ -3,18 +3,9 @@ import 'dart:io';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
 
-/// Networking constants shared by the host and the guests.
-///
-/// The whole app talks over the local network only: one HTTP/WebSocket server
-/// on the host, one UDP beacon port for discovery.
 abstract final class PartySyncProtocol {
-  /// Host HTTP + WebSocket port (`/ws`, `/song`).
   static const int httpPort = 8080;
-
-  /// UDP port used by the host to announce a room and by guests to listen.
   static const int discoveryPort = 45454;
-
-  /// Prefix of the UDP beacon payload.
   static const String beaconPrefix = 'PARTYSYNC1';
 
   static const Duration advertiseInterval = Duration(seconds: 1);
@@ -22,21 +13,29 @@ abstract final class PartySyncProtocol {
   static const Duration reconnectDelay = Duration(seconds: 2);
 
   /// Pre-roll between a transport command and the moment audio should start.
-  static const Duration playLeadIn = Duration(milliseconds: 1500);
+  static const Duration playLeadIn = Duration(milliseconds: 2000);
+  static const Duration warmStartLead = Duration(milliseconds: 350);
 
   /// How often the host broadcasts a drift-correction sample while playing.
-  static const Duration syncInterval = Duration(seconds: 3);
+  static const Duration syncInterval = Duration(seconds: 2);
+  static const Duration syncIntervalFast = Duration(seconds: 1);
+  static const Duration syncFastWindow = Duration(seconds: 8);
+  static const Duration statInterval = Duration(seconds: 2);
 
   /// Seek this device only when it drifts further than this from the host.
-  static const int driftThresholdMs = 90;
+  static const int driftThresholdMs = 15;
+  static const int driftSeekThresholdMs = 250;
+  static const int driftRedMs = 80;
+  static const int driftAmberMs = 30;
+  static const Duration driftRedResyncAfter = Duration(seconds: 5);
 
-  /// WebSocket close reasons. They let a guest tell an intentional removal or
-  /// room shutdown apart from a network drop, so it only auto-reconnects after
-  /// a real connection failure.
+  static const double minTrimMs = -1000;
+  static const double maxTrimMs = 1000;
+  static const double trimStepMs = 5;
+
   static const String kickedCloseReason = 'Removed by the host';
   static const String roomClosedCloseReason = 'Room closed';
 
-  /// `PARTYSYNC1|8080|RoomName|HostName`
   static String beacon({
     required int port,
     required String roomName,
@@ -45,13 +44,11 @@ abstract final class PartySyncProtocol {
     return '$beaconPrefix|$port|${sanitizeToken(roomName)}|${sanitizeToken(hostName)}';
   }
 
-  /// Keeps the pipe-separated beacon format intact.
   static String sanitizeToken(String value) {
     return value.replaceAll('|', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 }
 
-/// Lifecycle of a guest connection, mirrored by the guest page status text.
 enum GuestStatus {
   connecting,
   syncingClock,
@@ -82,7 +79,6 @@ extension GuestStatusInfo on GuestStatus {
   }
 }
 
-/// A room announced by a host and discovered by a guest.
 class RoomInfo {
   const RoomInfo({
     required this.id,
@@ -98,8 +94,6 @@ class RoomInfo {
   final String hostName;
   final String hostIp;
   final int port;
-
-  /// Last time a beacon for this room was received (used for stale pruning).
   final DateTime lastSeen;
 
   String get webSocketUrl => 'ws://$hostIp:$port/ws';
@@ -122,7 +116,6 @@ class RoomInfo {
   }
 }
 
-/// Metadata for the song the host is currently sharing.
 class TrackInfo {
   const TrackInfo({
     required this.name,
@@ -131,22 +124,14 @@ class TrackInfo {
     required this.size,
   });
 
-  /// File name including extension, e.g. `midnight-city.mp3`.
   final String name;
-
-  /// Local absolute path. Empty on a guest until the download completes.
   final String path;
-
-  /// Monotonic version chosen by the host (milliseconds since epoch).
   final int version;
-
-  /// File size in bytes.
   final int size;
 
   bool get hasLocalFile => path.isNotEmpty;
 }
 
-/// One guest connected to the host.
 class PeerDevice {
   const PeerDevice({
     required this.id,
@@ -155,33 +140,44 @@ class PeerDevice {
     required this.ready,
     required this.volume,
     required this.muted,
+    this.pendingReady = false,
+    this.driftMs,
+    this.lastSeenMs,
   });
 
   final String id;
   final String name;
   final String remoteAddress;
   final bool ready;
+  final bool pendingReady;
   final double volume;
   final bool muted;
+  final int? driftMs;
+  final int? lastSeenMs;
 
   PeerDevice copyWith({
     String? name,
     bool? ready,
+    bool? pendingReady,
     double? volume,
     bool? muted,
+    int? driftMs,
+    int? lastSeenMs,
   }) {
     return PeerDevice(
       id: id,
       name: name ?? this.name,
       remoteAddress: remoteAddress,
       ready: ready ?? this.ready,
+      pendingReady: pendingReady ?? this.pendingReady,
       volume: volume ?? this.volume,
       muted: muted ?? this.muted,
+      driftMs: driftMs ?? this.driftMs,
+      lastSeenMs: lastSeenMs ?? this.lastSeenMs,
     );
   }
 }
 
-/// Resolves a friendly default device name for the name field.
 abstract final class DeviceIdentity {
   static Future<String> resolveName() async {
     try {
@@ -208,45 +204,15 @@ abstract final class DeviceIdentity {
           if (name.isNotEmpty) return name;
         }
       }
-    } catch (_) {
-      // Device info is a convenience only - fall back to the host name.
-    }
+    } catch (_) {}
     try {
       if (!kIsWeb) {
         final hostName = Platform.localHostname.trim();
         if (hostName.isNotEmpty) return hostName;
       }
-    } catch (_) {
-      // Ignore and use the generic name below.
-    }
+    } catch (_) {}
     return 'My device';
   }
-}
-
-/// What a guest should do after its WebSocket closes.
-enum GuestDisconnectAction {
-  /// Network drop or host crash: retry automatically.
-  reconnect,
-
-  /// The host kicked this device: stop retrying.
-  removedByHost,
-
-  /// The host closed the room: stop retrying.
-  roomClosed,
-}
-
-/// Classifies a WebSocket close into the correct reconnect behaviour.
-GuestDisconnectAction classifyGuestDisconnect({
-  int? closeCode,
-  String? closeReason,
-}) {
-  if (closeReason == PartySyncProtocol.kickedCloseReason) {
-    return GuestDisconnectAction.removedByHost;
-  }
-  if (closeReason == PartySyncProtocol.roomClosedCloseReason) {
-    return GuestDisconnectAction.roomClosed;
-  }
-  return GuestDisconnectAction.reconnect;
 }
 
 String formatDuration(Duration value) {

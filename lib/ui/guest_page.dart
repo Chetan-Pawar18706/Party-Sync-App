@@ -145,9 +145,46 @@ class _GuestPageState extends State<GuestPage> {
                           ),
                           const SizedBox(height: 8),
                           Text(
-                            'Offset ${formatSignedMs(widget.clock.offset.inMilliseconds)} ? RTT ${widget.clock.roundTripTime.inMilliseconds} ms',
+                            'Offset ${formatSignedMs(widget.clock.offset.inMilliseconds)} · RTT ${widget.clock.roundTripTime.inMilliseconds} ms',
                             style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                           ),
+                          if (guest.hasPending) ...[
+                            const SizedBox(height: 16),
+                            Container(
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: scheme.tertiaryContainer,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: scheme.tertiary.withValues(alpha: 0.2)),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Text(
+                                    guest.stagedReadySent
+                                        ? 'Next song ready: ${guest.pendingTrack?.name ?? ''}'
+                                        : 'Next song: ${guest.pendingTrack?.name ?? ''} - downloading ${(guest.pendingDownloadProgress * 100).round()}%',
+                                    style: theme.textTheme.bodyMedium,
+                                  ),
+                                  if (!guest.stagedReadySent) ...[
+                                    const SizedBox(height: 10),
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(99),
+                                      child: LinearProgressIndicator(
+                                        value: guest.pendingDownloadProgress,
+                                        minHeight: 6,
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'The current song keeps playing until the host starts the next one.',
+                                    style: theme.textTheme.bodySmall?.copyWith(color: scheme.onTertiaryContainer),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
                           if (status == GuestStatus.downloading) ...[
                             const SizedBox(height: 16),
                             ClipRRect(
@@ -191,9 +228,9 @@ class _GuestPageState extends State<GuestPage> {
                           ),
                           Slider(
                             value: guest.delayTrimMs,
-                            min: -300,
-                            max: 300,
-                            divisions: 120,
+                            min: PartySyncProtocol.minTrimMs,
+                            max: PartySyncProtocol.maxTrimMs,
+                            divisions: ((PartySyncProtocol.maxTrimMs - PartySyncProtocol.minTrimMs) / PartySyncProtocol.trimStepMs).round(),
                             label: formatSignedMs(guest.delayTrimMs),
                             onChanged: (v) => unawaited(guest.setDelayTrim(v)),
                             onChangeEnd: (v) => unawaited(guest.setDelayTrim(v, persist: true)),
@@ -201,9 +238,9 @@ class _GuestPageState extends State<GuestPage> {
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text('-300 ms', style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                              Text('${PartySyncProtocol.minTrimMs.round()} ms', style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
                               Text('0', style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
-                              Text('+300 ms', style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                              Text('+${PartySyncProtocol.maxTrimMs.round()} ms', style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
                             ],
                           ),
                           const SizedBox(height: 12),
@@ -212,17 +249,39 @@ class _GuestPageState extends State<GuestPage> {
                             style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                           ),
                           const SizedBox(height: 12),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: OutlinedButton.icon(
-                              onPressed: () {
-                                HapticFeedback.lightImpact();
-                                unawaited(guest.setDelayTrim(0, persist: true));
-                              },
-                              icon: const Icon(Icons.restart_alt_rounded, size: 18),
-                              label: const Text('Reset to 0'),
+                          Row(children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: () {
+                                  HapticFeedback.lightImpact();
+                                  unawaited(guest.setDelayTrim(0, persist: true));
+                                },
+                                icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                                label: const Text('Reset to 0'),
+                              ),
                             ),
-                          ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: FilledButton.icon(
+                                onPressed: guest.room == null
+                                    ? null
+                                    : () {
+                                        HapticFeedback.lightImpact();
+                                        unawaited(guest.calibrateThisDevice());
+                                      },
+                                icon: const Icon(Icons.tune_rounded, size: 18),
+                                label: const Text('Calibrate this device'),
+                              ),
+                            ),
+                          ]),
+                          if (guest.routeChanged) ...[
+                            const SizedBox(height: 12),
+                            const WarningBanner(message: 'Output changed - calibrate again'),
+                          ],
+                          if (guest.speakerHint) ...[
+                            const SizedBox(height: 12),
+                            const WarningBanner(message: 'Use the phone speaker; Bluetooth adds its own delay.'),
+                          ],
                         ],
                       ),
                     ),
@@ -243,8 +302,43 @@ class _GuestPageState extends State<GuestPage> {
                             InfoRow(label: 'This device', value: guest.deviceName),
                             InfoRow(label: 'Clock offset', value: formatSignedMs(widget.clock.offset.inMilliseconds)),
                             InfoRow(label: 'Round-trip time', value: '${widget.clock.roundTripTime.inMilliseconds} ms'),
+                            InfoRow(label: 'Jitter', value: '${widget.clock.jitterMs} ms'),
+                            InfoRow(label: 'Drift', value: formatSignedMs(guest.driftMs)),
+                            InfoRow(label: 'Output route', value: guest.outputRoute),
                             InfoRow(label: 'Song version', value: guest.track?.version.toString() ?? '?'),
                             InfoRow(label: 'Cached copy', value: guest.cachedVersion == guest.track?.version && guest.track != null ? 'Yes' : 'No'),
+                            SwitchListTile(
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              title: const Text('Debug sync log'),
+                              subtitle: const Text('Record offset, RTT, drift and corrections'),
+                              value: guest.debugSync,
+                              onChanged: (_) => guest.toggleDebugSync(),
+                            ),
+                            if (guest.debugSync && guest.debugLog.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: scheme.surfaceContainerHighest,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    for (final line in guest.debugLog.skip(
+                                      guest.debugLog.length > 12
+                                          ? guest.debugLog.length - 12
+                                          : 0,
+                                    ))
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 2),
+                                        child: Text(line, style: theme.textTheme.bodySmall),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),

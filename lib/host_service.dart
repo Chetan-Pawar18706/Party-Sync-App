@@ -9,35 +9,54 @@ import 'package:network_info_plus/network_info_plus.dart';
 import 'package:volume_controller/volume_controller.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'audio_calibration.dart';
 import 'background_playback.dart';
-
 import 'discovery.dart';
 import 'models.dart';
+import 'sync_logic.dart';
 
 /// Host side of a party room.
 ///
 /// Owns the HTTP/WebSocket server (`/ws`, `/song`), the UDP beacon, the list
 /// of connected guests and the local audio player. Every state change is
 /// pushed to the UI through [ChangeNotifier].
+///
+/// A second [AudioPlayer] holds a staged song so picking a new file never
+/// interrupts the song that is already playing. All scheduling uses a single
+/// monotonic stopwatch.
 class HostService extends ChangeNotifier {
   final Map<String, _ConnectedGuest> _guests = <String, _ConnectedGuest>{};
+  final StagedSongState<TrackInfo> _songs = StagedSongState<TrackInfo>();
+  final Stopwatch _monotonic = Stopwatch()..start();
 
   HttpServer? _server;
   RoomAdvertiser? _advertiser;
   AudioPlayer? _player;
+  AudioPlayer? _pendingPlayer;
+  AudioPlayer? _effectPlayer;
   StreamSubscription<Duration>? _positionSubscription;
   StreamSubscription<PlayerState>? _playerStateSubscription;
   Timer? _scheduledStartTimer;
+  Timer? _warmStartTimer;
+  Timer? _pendingWarmStartTimer;
+  Timer? _pendingUnmuteTimer;
+  Timer? _effectWarmTimer;
+  Timer? _effectUnmuteTimer;
   Timer? _syncTimer;
+  Timer? _statWatchTimer;
   Timer? _networkTimer;
   int? _scheduledStartAtMs;
   int? _scheduledStartPosMs;
+  int _syncStartedAtMs = 0;
+  int _commandSeq = 0;
+  int _lastVersionMs = 0;
+  int? _currentSongSeq;
+  int? _pendingSongSeq;
 
   String _roomName = 'Party Room';
   String _hostName = 'Host';
   String? _localIp;
   String? _errorMessage;
-  TrackInfo? _track;
   Duration? _duration;
   Duration _position = Duration.zero;
   bool _isPlaying = false;
@@ -47,12 +66,21 @@ class HostService extends ChangeNotifier {
   int _nextGuestId = 1;
   bool _disposed = false;
 
+  int _nowMs() => _monotonic.elapsedMilliseconds;
+
   String get roomName => _roomName;
   String get hostName => _hostName;
   String? get localIp => _localIp;
   String? get errorMessage => _errorMessage;
-  TrackInfo? get track => _track;
-  bool get hasTrack => _track != null;
+  TrackInfo? get track => _songs.current;
+
+  /// The staged song. It is downloadable by guests but is not audible until
+  /// [startPending] is called.
+  TrackInfo? get pendingTrack => _songs.pending;
+  bool get hasTrack => _songs.current != null;
+  bool get hasPending => _songs.hasPending;
+  int get pendingReadyCount => _songs.pendingReadyCount(_guests.keys);
+  bool get canStartPending => _songs.canStartPending(_guests.keys);
   Duration? get duration => _duration;
   Duration get position => _position;
   bool get isPlaying => _isPlaying;
@@ -68,8 +96,12 @@ class HostService extends ChangeNotifier {
             name: guest.displayName,
             remoteAddress: guest.remoteAddress,
             ready: guest.ready,
+            pendingReady:
+                _pendingSongSeq != null && _songs.hasPendingFor(guest.id),
             volume: guest.volume,
             muted: guest.muted,
+            driftMs: guest.driftMs,
+            lastSeenMs: guest.lastSeenMs,
           ),
         )
         .toList(growable: false);
@@ -117,21 +149,20 @@ class HostService extends ChangeNotifier {
 
       _localIp = await _findLocalIp();
       await _loadSystemVolume();
-      // Only mark the room as running once the network check finished so the
-      // "no network" banner cannot flash during startup.
       _isRunning = true;
-      // Keep the session (and its timers) alive if the app is backgrounded.
       unawaited(BackgroundPlayback.start());
       _networkTimer?.cancel();
       _networkTimer = Timer.periodic(
         const Duration(seconds: 5),
         (_) => unawaited(_refreshNetwork()),
       );
+      _statWatchTimer?.cancel();
+      _statWatchTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        _watchGuestHealth();
+      });
       _notify();
     } catch (error) {
       _isRunning = false;
-      // Release anything that was created before the failure so a retry can
-      // bind port 8080 again instead of hitting "address already in use".
       _advertiser?.stop();
       _advertiser = null;
       final server = _server;
@@ -190,8 +221,6 @@ class HostService extends ChangeNotifier {
         (first == 172 && second >= 16 && second <= 31);
   }
 
-  /// Picks up the current system volume so the master slider starts where the
-  /// device actually is.
   Future<void> _loadSystemVolume() async {
     try {
       final volume = await VolumeController.instance.getVolume();
@@ -201,8 +230,6 @@ class HostService extends ChangeNotifier {
     }
   }
 
-  /// Re-checks the network every few seconds so the warning banner clears as
-  /// soon as Wi-Fi/Ethernet comes back.
   Future<void> _refreshNetwork() async {
     if (_disposed || !_isRunning) return;
     final ip = await _findLocalIp();
@@ -252,8 +279,6 @@ class HostService extends ChangeNotifier {
       id: id,
       socket: socket,
       remoteAddress: remoteAddress,
-      // Per-device player volume starts at 100%; the master slider controls
-      // the system volume separately.
       volume: 1.0,
     );
     _guests[id] = guest;
@@ -268,8 +293,6 @@ class HostService extends ChangeNotifier {
       cancelOnError: true,
     );
 
-    // Re-send the full room state: song, playback position and both volume
-    // layers. Late joiners and reconnecting guests catch up immediately.
     _sendPlaybackState(guest);
     _sendTo(guest, <String, Object?>{'t': 'vol', 'v': _masterVolume});
     _sendTo(guest, <String, Object?>{
@@ -287,6 +310,7 @@ class HostService extends ChangeNotifier {
       if (decoded is! Map) return;
       final message = decoded.cast<String, dynamic>();
       final type = message['t'];
+      guest.lastSeenMs = _nowMs();
 
       if (type == 'hello') {
         final name = message['name'];
@@ -295,24 +319,39 @@ class HostService extends ChangeNotifier {
           _notify();
         }
       } else if (type == 'ping') {
-        // Clock sync: echo the guest timestamp together with the host clock.
         final clientMs = _asInt(message['c']);
         if (clientMs != null) {
           _sendTo(guest, <String, Object?>{
             't': 'pong',
             'c': clientMs,
-            's': DateTime.now().millisecondsSinceEpoch,
+            's': _nowMs(),
           });
         }
       } else if (type == 'ready') {
-        final version = message['v'];
-        if (version is int && version == _track?.version) {
-          guest.ready = true;
-          // The guest now has the file; align it with the current transport
-          // state (playing schedule or paused position).
-          _sendTransportState(guest);
-          _notify();
+        final version = _asInt(message['v']);
+        final seq = _asInt(message['seq']);
+        final current = _songs.current;
+        final pending = _songs.pending;
+        if (version != null && current != null && version == current.version) {
+          if (seq == null ||
+              _currentSongSeq == null ||
+              seq >= _currentSongSeq) {
+            guest.ready = true;
+            _sendTransportState(guest);
+          }
+        } else if (version != null &&
+            pending != null &&
+            version == pending.version) {
+          if (seq == null || _pendingSongSeq == null || seq >= _pendingSongSeq) {
+            _songs.markPendingReady(guest.id);
+          }
         }
+        _notify();
+      } else if (type == 'stat') {
+        final drift = _asInt(message['drift']);
+        if (drift != null) _updateGuestHealth(guest, drift);
+      } else if (type == 'calibrateRequest') {
+        unawaited(calibrateDevice(guest.id));
       }
     } on FormatException {
       _setError('Ignored a malformed message from ${guest.displayName}.');
@@ -321,6 +360,38 @@ class HostService extends ChangeNotifier {
         'Could not handle a message from ${guest.displayName}: $error',
       );
     }
+  }
+
+  void _updateGuestHealth(_ConnectedGuest guest, int driftMs) {
+    guest.driftMs = driftMs;
+    guest.lastSeenMs = _nowMs();
+    if (driftMs.abs() > PartySyncProtocol.driftRedMs) {
+      guest.redSinceMs ??= _nowMs();
+    } else {
+      guest.redSinceMs = null;
+    }
+    _notify();
+  }
+
+  void _watchGuestHealth() {
+    for (final guest in _guests.values.toList(growable: false)) {
+      final redSince = guest.redSinceMs;
+      if (redSince == null) continue;
+      if (_nowMs() - redSince <
+          PartySyncProtocol.driftRedResyncAfter.inMilliseconds) {
+        continue;
+      }
+      guest.redSinceMs = null;
+      unawaited(resyncDevice(guest.id));
+    }
+  }
+
+  int _nextSeq() => ++_commandSeq;
+
+  int _nextVersion() {
+    final now = _nowMs();
+    _lastVersionMs = now > _lastVersionMs ? now : _lastVersionMs + 1;
+    return _lastVersionMs;
   }
 
   void _sendTo(_ConnectedGuest guest, Map<String, Object?> message) {
@@ -340,57 +411,81 @@ class HostService extends ChangeNotifier {
 
   /// Sends the current song plus its transport state to one guest.
   void _sendPlaybackState(_ConnectedGuest guest) {
-    final track = _track;
+    final track = _songs.current;
     if (track == null) return;
+    final seq = _nextSeq();
+    _currentSongSeq = seq;
     _sendTo(guest, <String, Object?>{
       't': 'song',
       'name': track.name,
       'v': track.version,
       'size': track.size,
+      'seq': seq,
     });
-    _sendTransportState(guest);
+    _sendTransportState(guest, seq: _nextSeq(), version: track.version);
+
+    final pending = _songs.pending;
+    if (pending != null) {
+      final pendingSeq = _nextSeq();
+      _pendingSongSeq = pendingSeq;
+      _sendTo(guest, <String, Object?>{
+        't': 'song',
+        'name': pending.name,
+        'v': pending.version,
+        'size': pending.size,
+        'pending': true,
+        'seq': pendingSeq,
+      });
+    }
   }
 
   /// Sends only the transport state, used after the guest reports `ready` so
   /// it is not asked to download the same song again.
-  void _sendTransportState(_ConnectedGuest guest) {
-    if (_track == null) return;
+  void _sendTransportState(
+    _ConnectedGuest guest, {
+    int? seq,
+    int? version,
+  }) {
+    final track = _songs.current;
+    if (track == null) return;
+    final commandSeq = seq ?? _nextSeq();
+    final message = <String, Object?>{
+      'v': version ?? track.version,
+      'seq': commandSeq,
+    };
     final position = _player?.position ?? _position;
     if (!_isPlaying) {
-      _sendTo(guest, <String, Object?>{
-        't': 'state',
-        'playing': false,
-        'pos': position.inMilliseconds,
-      });
+      message
+        ..['t'] = 'state'
+        ..['playing'] = false
+        ..['pos'] = position.inMilliseconds;
+      _sendTo(guest, message);
       return;
     }
 
-    final now = DateTime.now().millisecondsSinceEpoch;
     final leadInMs = PartySyncProtocol.playLeadIn.inMilliseconds;
     final pendingAt = _scheduledStartAtMs;
     final pendingPos = _scheduledStartPosMs;
-    int startAt;
-    int startPos;
-    if (pendingAt != null && pendingPos != null && pendingAt > now) {
-      // Still inside the shared pre-roll: reuse the exact same start instant.
+    final int startAt;
+    final int startPos;
+    if (pendingAt != null && pendingPos != null && pendingAt > _nowMs()) {
       startAt = pendingAt;
       startPos = pendingPos;
     } else {
-      // Already playing: the host will have advanced by the lead-in when the
-      // guest starts, so send that future position.
-      startAt = now + leadInMs;
+      startAt = _nowMs() + leadInMs;
       startPos = position.inMilliseconds + leadInMs;
     }
-    _sendTo(guest, <String, Object?>{
-      't': 'play',
-      'at': startAt,
-      'pos': startPos,
-    });
+    message
+      ..['t'] = 'play'
+      ..['at'] = startAt
+      ..['pos'] = startPos;
+    _sendTo(guest, message);
   }
 
   void _removeGuest(String id) {
     final guest = _guests.remove(id);
     if (guest == null) return;
+    _songs.removeDevice(id);
     _notify();
   }
 
@@ -398,11 +493,12 @@ class HostService extends ChangeNotifier {
   void kickDevice(String deviceId) {
     final guest = _guests.remove(deviceId);
     if (guest == null) return;
+    _songs.removeDevice(deviceId);
     try {
       unawaited(
         guest.socket.close(
           WebSocketStatus.normalClosure,
-          'Removed by the host',
+          PartySyncProtocol.kickedCloseReason,
         ),
       );
     } catch (_) {
@@ -412,10 +508,20 @@ class HostService extends ChangeNotifier {
   }
 
   Future<void> _serveSong(HttpRequest request) async {
-    final track = _track;
+    final requestedVersion = _asInt(request.uri.queryParameters['v']);
+    TrackInfo? track;
+    if (requestedVersion != null) {
+      if (requestedVersion == _songs.pending?.version) {
+        track = _songs.pending;
+      } else if (requestedVersion == _songs.current?.version) {
+        track = _songs.current;
+      }
+    } else {
+      track = _songs.current;
+    }
     if (track == null || track.path.isEmpty) {
       request.response.statusCode = HttpStatus.notFound;
-      request.response.write('Party Sync: no song has been picked yet.');
+      request.response.write('Party Sync: that song is no longer available.');
       await request.response.close();
       return;
     }
@@ -458,7 +564,10 @@ class HostService extends ChangeNotifier {
     };
   }
 
-  /// Lets the host pick an audio file and announces it to every guest.
+  /// Lets the host pick an audio file.
+  ///
+  /// The first song loads immediately. Every later song is staged: guests
+  /// download it in the background while the current song keeps playing.
   Future<void> pickSong() async {
     try {
       final picked = await FilePicker.pickFile(
@@ -475,44 +584,183 @@ class HostService extends ChangeNotifier {
 
       final file = File(path);
       final size = await picked.length() ?? await file.length();
-      final version = DateTime.now().millisecondsSinceEpoch;
       final track = TrackInfo(
         name: picked.name,
         path: file.path,
-        version: version,
+        version: _nextVersion(),
         size: size,
       );
-
-      _track = track;
-      _position = Duration.zero;
-      _duration = null;
-      _isPlaying = false;
-      _completed = false;
       _errorMessage = null;
-      _cancelPlaybackTimers();
-      await _setWakelock(false);
-      for (final guest in _guests.values) {
-        guest.ready = false;
-      }
 
-      try {
-        final player = _ensurePlayer();
-        _duration = await player.setFilePath(file.path);
-        await player.setVolume(1.0);
-      } catch (error) {
-        _setError('The song could not be opened on this device: $error');
+      if (_songs.current == null) {
+        _songs.setCurrent(track);
+        _position = Duration.zero;
+        _duration = null;
+        _isPlaying = false;
+        _completed = false;
+        _cancelPlaybackTimers();
+        await _setWakelock(false);
+        for (final guest in _guests.values) {
+          guest.ready = false;
+        }
+        try {
+          final player = _ensurePlayer();
+          _duration = await player.setFilePath(file.path);
+          await player.setVolume(1.0);
+        } catch (error) {
+          _setError('The song could not be opened on this device: $error');
+        }
+        final seq = _nextSeq();
+        _currentSongSeq = seq;
+        _broadcast(<String, Object?>{
+          't': 'song',
+          'name': track.name,
+          'v': track.version,
+          'size': track.size,
+          'seq': seq,
+        });
+      } else {
+        _songs.stage(track);
+        final seq = _nextSeq();
+        _pendingSongSeq = seq;
+        unawaited(_preparePendingPlayer(track));
+        _broadcast(<String, Object?>{
+          't': 'song',
+          'name': track.name,
+          'v': track.version,
+          'size': track.size,
+          'pending': true,
+          'seq': seq,
+        });
       }
-
-      _broadcast(<String, Object?>{
-        't': 'song',
-        'name': track.name,
-        'v': track.version,
-        'size': track.size,
-      });
       _notify();
     } catch (error) {
       _setError('Could not pick a song: $error');
     }
+  }
+
+  Future<void> _preparePendingPlayer(TrackInfo track) async {
+    try {
+      final player = _pendingPlayer ??= AudioPlayer();
+      await player.stop();
+      await player.setFilePath(track.path);
+      await player.seek(Duration.zero);
+      await player.setVolume(0);
+    } catch (error) {
+      _setError('The next song could not be opened here: $error');
+    }
+  }
+
+  /// Drops the staged song. The current song is never touched.
+  Future<void> cancelPending() async {
+    final pending = _songs.pending;
+    if (pending == null) return;
+    final seq = _nextSeq();
+    _songs.cancelPending();
+    _pendingSongSeq = null;
+    _pendingWarmStartTimer?.cancel();
+    _pendingWarmStartTimer = null;
+    _pendingUnmuteTimer?.cancel();
+    _pendingUnmuteTimer = null;
+    try {
+      await _pendingPlayer?.stop();
+      await _pendingPlayer?.setVolume(0);
+    } catch (_) {
+      // Nothing to stop.
+    }
+    _broadcast(<String, Object?>{
+      't': 'cancelPending',
+      'v': pending.version,
+      'seq': seq,
+    });
+    _notify();
+  }
+
+  /// Switches every device to the staged song at one shared instant.
+  Future<void> startPending() async {
+    final next = _songs.pending;
+    if (next == null || !canStartPending) return;
+
+    final startAtMs = _nowMs() + PartySyncProtocol.playLeadIn.inMilliseconds;
+    final seq = _nextSeq();
+    _scheduledStartAtMs = startAtMs;
+    _scheduledStartPosMs = 0;
+    _songs.promotePending();
+    _pendingSongSeq = null;
+    _currentSongSeq = seq;
+
+    _broadcast(<String, Object?>{
+      't': 'play',
+      'at': startAtMs,
+      'pos': 0,
+      'v': next.version,
+      'seq': seq,
+    });
+
+    final pendingPlayer = _pendingPlayer;
+    if (pendingPlayer == null) {
+      _setError('The next song is not ready on this device.');
+      return;
+    }
+
+    _pendingWarmStartTimer?.cancel();
+    _pendingUnmuteTimer?.cancel();
+    try {
+      await pendingPlayer.seek(Duration.zero);
+      await pendingPlayer.setVolume(0);
+      final warmDelayMs =
+          startAtMs - PartySyncProtocol.warmStartLead.inMilliseconds - _nowMs();
+      _pendingWarmStartTimer = Timer(
+        Duration(milliseconds: warmDelayMs > 0 ? warmDelayMs : 0),
+        () {
+          _pendingWarmStartTimer = null;
+          unawaited(
+            pendingPlayer.play().catchError((Object error) {
+              _setError('Playback failed: $error');
+            }),
+          );
+        },
+      );
+      final unmuteDelayMs = startAtMs - _nowMs();
+      _pendingUnmuteTimer = Timer(
+        Duration(milliseconds: unmuteDelayMs > 0 ? unmuteDelayMs : 0),
+        () {
+          _pendingUnmuteTimer = null;
+          unawaited(_finishPendingStart(pendingPlayer));
+        },
+      );
+    } catch (error) {
+      _setError('Could not start the next song: $error');
+    }
+
+    _position = Duration.zero;
+    _isPlaying = true;
+    _completed = false;
+    _notify();
+  }
+
+  Future<void> _finishPendingStart(AudioPlayer nextPlayer) async {
+    try {
+      await nextPlayer.setVolume(1.0);
+      final previous = _player;
+      _player = nextPlayer;
+      _pendingPlayer = previous;
+      if (previous != null) {
+        await previous.pause();
+        await previous.seek(Duration.zero);
+        await previous.setVolume(0);
+      }
+      _bindCurrentPlayer(nextPlayer);
+      _duration = await nextPlayer.duration;
+      _position = Duration.zero;
+      _scheduledStartAtMs = null;
+      _scheduledStartPosMs = null;
+      unawaited(_setWakelock(true));
+      _startSyncBroadcast();
+    } catch (error) {
+      _setError('Could not finish the song change: $error');
+    }
+    _notify();
   }
 
   Future<void> play() => _schedulePlayback(position: _position);
@@ -522,9 +770,9 @@ class HostService extends ChangeNotifier {
   Future<void> restart() => _schedulePlayback(position: Duration.zero);
 
   /// Seeks every device to [position] and starts playback at a shared instant
-  /// on the host clock, [PartySyncProtocol.playLeadIn] from now.
+  /// on the host's monotonic clock, [PartySyncProtocol.playLeadIn] from now.
   Future<void> _schedulePlayback({required Duration position}) async {
-    final track = _track;
+    final track = _songs.current;
     if (track == null) {
       _setError('Pick a song before pressing play.');
       return;
@@ -544,16 +792,16 @@ class HostService extends ChangeNotifier {
     try {
       _cancelPlaybackTimers();
       final player = _ensurePlayer();
-      // Stop anything currently playing so the pre-roll is silent on every
-      // device until the shared start instant.
       await player.pause();
       await player.seek(target);
-      await player.setVolume(1.0);
+      // Muted pre-roll: the decoder runs early, but nothing is audible until
+      // the shared start instant.
+      await player.setVolume(0);
       _completed = false;
 
       final startAtMs =
-          DateTime.now().millisecondsSinceEpoch +
-          PartySyncProtocol.playLeadIn.inMilliseconds;
+          _nowMs() + PartySyncProtocol.playLeadIn.inMilliseconds;
+      final seq = _nextSeq();
 
       _position = target;
       _isPlaying = true;
@@ -561,6 +809,8 @@ class HostService extends ChangeNotifier {
         't': 'play',
         'at': startAtMs,
         'pos': target.inMilliseconds,
+        'v': track.version,
+        'seq': seq,
       });
       _scheduleLocalPlayback(startAtMs);
       _scheduledStartAtMs = startAtMs;
@@ -571,11 +821,27 @@ class HostService extends ChangeNotifier {
     }
   }
 
-  /// The host follows exactly the same schedule it sent to the guests.
+  /// The host follows exactly the same warm-start schedule it sent to guests.
   void _scheduleLocalPlayback(int startAtMs) {
-    _cancelPlaybackTimers();
+    _scheduledStartTimer?.cancel();
+    _warmStartTimer?.cancel();
+    final warmDelayMs =
+        startAtMs - PartySyncProtocol.warmStartLead.inMilliseconds - _nowMs();
+    _warmStartTimer = Timer(
+      Duration(milliseconds: warmDelayMs > 0 ? warmDelayMs : 0),
+      () {
+        _warmStartTimer = null;
+        final player = _player;
+        if (player == null) return;
+        unawaited(
+          player.play().catchError((Object error) {
+            _setError('Playback failed: $error');
+          }),
+        );
+      },
+    );
 
-    final delayMs = startAtMs - DateTime.now().millisecondsSinceEpoch;
+    final delayMs = startAtMs - _nowMs();
     _scheduledStartTimer = Timer(
       Duration(milliseconds: delayMs < 0 ? 0 : delayMs),
       () {
@@ -584,36 +850,52 @@ class HostService extends ChangeNotifier {
         _scheduledStartPosMs = null;
         final player = _player;
         if (player == null) return;
-        // `play()` completes when playback stops, so never await it.
-        unawaited(
-          player.play().catchError((Object error) {
-            _setError('Playback failed: $error');
-          }),
-        );
+        unawaited(player.setVolume(1.0));
         unawaited(_setWakelock(true));
         _startSyncBroadcast();
       },
     );
   }
 
-  /// Sends a clock/position sample every few seconds so guests can correct
-  /// any drift larger than [PartySyncProtocol.driftThresholdMs].
+  /// Sends a clock/position sample every second for the first eight seconds,
+  /// then every two seconds.
   void _startSyncBroadcast() {
     _syncTimer?.cancel();
-    _syncTimer = Timer.periodic(PartySyncProtocol.syncInterval, (_) {
+    _syncStartedAtMs = _nowMs();
+    _scheduleNextSync();
+  }
+
+  void _scheduleNextSync() {
+    final elapsed = _nowMs() - _syncStartedAtMs;
+    final interval = elapsed < PartySyncProtocol.syncFastWindow.inMilliseconds
+        ? PartySyncProtocol.syncIntervalFast
+        : PartySyncProtocol.syncInterval;
+    _syncTimer = Timer(interval, () {
       final player = _player;
-      if (player == null || !_isPlaying) return;
+      if (!_isPlaying || player == null) {
+        _syncTimer = null;
+        return;
+      }
       _broadcast(<String, Object?>{
         't': 'sync',
-        'host': DateTime.now().millisecondsSinceEpoch,
+        'host': _nowMs(),
         'pos': player.position.inMilliseconds,
+        'v': _songs.current?.version,
+        'seq': _nextSeq(),
       });
+      _scheduleNextSync();
     });
   }
 
   void _cancelPlaybackTimers() {
     _scheduledStartTimer?.cancel();
     _scheduledStartTimer = null;
+    _warmStartTimer?.cancel();
+    _warmStartTimer = null;
+    _pendingWarmStartTimer?.cancel();
+    _pendingWarmStartTimer = null;
+    _pendingUnmuteTimer?.cancel();
+    _pendingUnmuteTimer = null;
     _scheduledStartAtMs = null;
     _scheduledStartPosMs = null;
     _syncTimer?.cancel();
@@ -621,13 +903,17 @@ class HostService extends ChangeNotifier {
   }
 
   Future<void> pause() async {
-    if (_track == null) return;
+    if (_songs.current == null) return;
     _cancelPlaybackTimers();
     try {
       await _ensurePlayer().pause();
       _isPlaying = false;
       await _setWakelock(false);
-      _broadcast(<String, Object?>{'t': 'pause'});
+      _broadcast(<String, Object?>{
+        't': 'pause',
+        'v': _songs.current?.version,
+        'seq': _nextSeq(),
+      });
       _notify();
     } catch (error) {
       _setError('Could not pause: $error');
@@ -635,14 +921,13 @@ class HostService extends ChangeNotifier {
   }
 
   Future<void> seek(Duration target) async {
-    if (_track == null) return;
+    if (_songs.current == null) return;
     var position = target;
     if (position < Duration.zero) position = Duration.zero;
     final duration = _duration;
     if (duration != null && position > duration) position = duration;
 
     if (_isPlaying) {
-      // While playing, a seek is a fresh scheduled start at the new position.
       await _schedulePlayback(position: position);
       return;
     }
@@ -656,11 +941,99 @@ class HostService extends ChangeNotifier {
     _broadcast(<String, Object?>{
       't': 'seek',
       'pos': position.inMilliseconds,
+      'v': _songs.current?.version,
+      'seq': _nextSeq(),
     });
     _notify();
   }
 
-  /// Master volume goes to the SYSTEM volume of every device.
+  /// Re-sends one fresh transport command to a single unhealthy device.
+  Future<void> resyncDevice(String deviceId) async {
+    final guest = _guests[deviceId];
+    if (guest == null) return;
+    guest.driftMs = null;
+    guest.redSinceMs = null;
+    _sendTransportState(guest, seq: _nextSeq());
+    _notify();
+  }
+
+  /// Plays a short calibration click track on every guest and starts its mic.
+  Future<void> calibrateAll() async {
+    await _startCalibration(_guests.values.toList(growable: false));
+  }
+
+  Future<void> calibrateDevice(String deviceId) async {
+    final guest = _guests[deviceId];
+    if (guest == null) return;
+    await _startCalibration(<_ConnectedGuest>[guest]);
+  }
+
+  /// Plays the test beat without starting microphone calibration.
+  Future<void> testBeat() async {
+    await _playClickTrack(
+      clicks: ClickTrack.testBeatClicks,
+      recipients: _guests.values.toList(growable: false),
+      calibrate: false,
+    );
+  }
+
+  Future<void> _startCalibration(List<_ConnectedGuest> recipients) async {
+    await _playClickTrack(
+      clicks: ClickTrack.calibrationClicks,
+      recipients: recipients,
+      calibrate: true,
+    );
+  }
+
+  Future<void> _playClickTrack({
+    required int clicks,
+    required List<_ConnectedGuest> recipients,
+    required bool calibrate,
+  }) async {
+    if (recipients.isEmpty) return;
+    try {
+      final file = await ClickTrack.file(clicks: clicks);
+      final at = _nowMs() + PartySyncProtocol.playLeadIn.inMilliseconds;
+      final seq = _nextSeq();
+      for (final guest in recipients) {
+        _sendTo(guest, <String, Object?>{
+          't': calibrate ? 'calibrate' : 'testbeat',
+          'at': at,
+          'clicks': clicks,
+          'seq': seq,
+          'v': _songs.current?.version,
+        });
+      }
+
+      final player = _effectPlayer ??= AudioPlayer();
+      _effectWarmTimer?.cancel();
+      _effectUnmuteTimer?.cancel();
+      await player.stop();
+      await player.setFilePath(file.path);
+      await player.seek(Duration.zero);
+      await player.setVolume(0);
+      final warmDelayMs =
+          at - PartySyncProtocol.warmStartLead.inMilliseconds - _nowMs();
+      _effectWarmTimer = Timer(
+        Duration(milliseconds: warmDelayMs > 0 ? warmDelayMs : 0),
+        () {
+          _effectWarmTimer = null;
+          unawaited(player.play());
+        },
+      );
+      final unmuteDelayMs = at - _nowMs();
+      _effectUnmuteTimer = Timer(
+        Duration(milliseconds: unmuteDelayMs > 0 ? unmuteDelayMs : 0),
+        () {
+          _effectUnmuteTimer = null;
+          unawaited(player.setVolume(_masterVolume));
+        },
+      );
+    } catch (error) {
+      _setError('Could not play the click track: $error');
+    }
+  }
+
   void setMasterVolume(double value) {
     _masterVolume = value.clamp(0.0, 1.0).toDouble();
     unawaited(_applySystemVolume(_masterVolume));
@@ -728,6 +1101,13 @@ class HostService extends ChangeNotifier {
 
     final player = AudioPlayer();
     _player = player;
+    _bindCurrentPlayer(player);
+    return player;
+  }
+
+  void _bindCurrentPlayer(AudioPlayer player) {
+    unawaited(_positionSubscription?.cancel() ?? Future<void>.value());
+    unawaited(_playerStateSubscription?.cancel() ?? Future<void>.value());
     _positionSubscription = player.positionStream.listen((position) {
       _position = position;
       _notify();
@@ -746,14 +1126,15 @@ class HostService extends ChangeNotifier {
       }
       // Ignore state noise during the pre-roll; `_isPlaying` is already true
       // and the scheduled timer starts the player.
-      if (_scheduledStartTimer != null) return;
+      if (_scheduledStartTimer != null || _pendingUnmuteTimer != null) {
+        return;
+      }
       final playing = state.playing;
       if (playing != _isPlaying) {
         _isPlaying = playing;
         _notify();
       }
     });
-    return player;
   }
 
   Future<void> _setWakelock(bool enable) async {
@@ -780,23 +1161,51 @@ class HostService extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  void _releaseTimers() {
+    _cancelPlaybackTimers();
+    _effectWarmTimer?.cancel();
+    _effectWarmTimer = null;
+    _effectUnmuteTimer?.cancel();
+    _effectUnmuteTimer = null;
+    _statWatchTimer?.cancel();
+    _statWatchTimer = null;
+    _networkTimer?.cancel();
+    _networkTimer = null;
+  }
+
+  Future<void> _disposeEffectPlayer() async {
+    await _effectPlayer?.stop();
+    await _effectPlayer?.dispose();
+    _effectPlayer = null;
+  }
+
+  Future<void> _disposePendingPlayer() async {
+    await _pendingPlayer?.stop();
+    await _pendingPlayer?.dispose();
+    _pendingPlayer = null;
+  }
+
   /// Stops the room and releases every socket, timer and player.
   Future<void> stop() async {
     _isRunning = false;
-    _cancelPlaybackTimers();
-    _networkTimer?.cancel();
-    _networkTimer = null;
+    _releaseTimers();
     _advertiser?.stop();
     _advertiser = null;
 
     for (final guest in _guests.values.toList(growable: false)) {
       try {
-        await guest.socket.close(WebSocketStatus.goingAway, 'Room closed');
+        await guest.socket.close(
+          WebSocketStatus.goingAway,
+          PartySyncProtocol.roomClosedCloseReason,
+        );
       } catch (_) {
         // Already closed.
       }
     }
     _guests.clear();
+    _songs.clear();
+    _currentSongSeq = null;
+    _pendingSongSeq = null;
 
     final server = _server;
     _server = null;
@@ -822,10 +1231,11 @@ class HostService extends ChangeNotifier {
         // Nothing left to release.
       }
     }
+    await _disposePendingPlayer();
+    await _disposeEffectPlayer();
 
     await _setWakelock(false);
     unawaited(BackgroundPlayback.stop());
-    _track = null;
     _duration = null;
     _position = Duration.zero;
     _isPlaying = false;
@@ -836,9 +1246,7 @@ class HostService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    _cancelPlaybackTimers();
-    _networkTimer?.cancel();
-    _networkTimer = null;
+    _releaseTimers();
     _advertiser?.stop();
     _advertiser = null;
     for (final guest in _guests.values) {
@@ -849,6 +1257,7 @@ class HostService extends ChangeNotifier {
       }
     }
     _guests.clear();
+    _songs.clear();
     unawaited(_server?.close(force: true) ?? Future<void>.value());
     _server = null;
     unawaited(_positionSubscription?.cancel() ?? Future<void>.value());
@@ -858,6 +1267,12 @@ class HostService extends ChangeNotifier {
     final player = _player;
     _player = null;
     unawaited(player?.dispose() ?? Future<void>.value());
+    final pending = _pendingPlayer;
+    _pendingPlayer = null;
+    unawaited(pending?.dispose() ?? Future<void>.value());
+    final effect = _effectPlayer;
+    _effectPlayer = null;
+    unawaited(effect?.dispose() ?? Future<void>.value());
     unawaited(_setWakelock(false));
     unawaited(BackgroundPlayback.stop());
     super.dispose();
@@ -879,6 +1294,9 @@ class _ConnectedGuest {
   bool ready = false;
   double volume;
   bool muted = false;
+  int? driftMs;
+  int? lastSeenMs;
+  int? redSinceMs;
 
   String get displayName {
     final value = name;

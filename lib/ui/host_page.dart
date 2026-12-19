@@ -150,6 +150,60 @@ class _NowPlayingCard extends StatelessWidget {
               ],
             ),
           ),
+          if (host.hasPending) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: scheme.secondaryContainer,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: scheme.secondary.withValues(alpha: 0.2)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Next: ${host.pendingTrack?.name ?? ''} - ${host.pendingReadyCount} of ${host.devices.length} devices have it. The current song keeps playing until everyone is ready.',
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(99),
+                    child: LinearProgressIndicator(
+                      value: host.devices.isEmpty
+                          ? 0
+                          : host.pendingReadyCount / host.devices.length,
+                      minHeight: 6,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () => unawaited(host.cancelPending()),
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        label: const Text('Cancel'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: host.canStartPending
+                            ? () => unawaited(host.startPending())
+                            : null,
+                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                        label: Text(
+                          host.canStartPending
+                              ? 'Every device has the new song'
+                              : 'Play new song',
+                        ),
+                      ),
+                    ),
+                  ]),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
           SecondaryButton(label: hasTrack ? 'Change song' : 'Pick song', icon: Icons.library_music_outlined, onPressed: () => unawaited(host.pickSong())),
           const SizedBox(height: 12),
@@ -223,6 +277,28 @@ class _DevicesCard extends StatelessWidget {
         const SizedBox(height: 12),
         ClipRRect(borderRadius: BorderRadius.circular(99), child: LinearProgressIndicator(value: total == 0 ? 0 : ready / total, minHeight: 6)),
         const SizedBox(height: 16),
+        Row(children: [
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: devices.isEmpty
+                  ? null
+                  : () => unawaited(host.calibrateAll()),
+              icon: const Icon(Icons.tune_rounded, size: 18),
+              label: const Text('Calibrate all'),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: devices.isEmpty
+                  ? null
+                  : () => unawaited(host.testBeat()),
+              icon: const Icon(Icons.graphic_eq_rounded, size: 18),
+              label: const Text('Test beat'),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 16),
         if (devices.isEmpty)
           const EmptyState(icon: Icons.devices_other_rounded, title: 'No devices yet', message: 'Guests who join this room will appear here with their own volume controls.')
         else
@@ -253,7 +329,11 @@ class _DeviceTile extends StatelessWidget {
           Row(children: [
             if (device.ready) Icon(Icons.check_circle_rounded, size: 14, color: scheme.secondary) else SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2, color: scheme.tertiary)),
             const SizedBox(width: 6),
-            Flexible(child: Text('${device.ready ? 'Ready' : 'Connecting…'} · ${device.remoteAddress}', maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant))),
+            Flexible(child: Text('${device.ready ? 'Ready' : 'Connecting…'} · ${device.remoteAddress}${device.driftMs == null ? '' : ' · ${device.driftMs} ms'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant))),
+            if (device.driftMs != null) ...[
+              const SizedBox(width: 6),
+              Icon(Icons.circle, size: 8, color: _driftColor(device, scheme)),
+            ],
           ]),
         ])),
         IconButton(tooltip: device.muted ? 'Unmute ${device.name}' : 'Mute ${device.name}', onPressed: () { HapticFeedback.lightImpact(); host.toggleDeviceMute(device.id); }, icon: Icon(device.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded)),
@@ -282,7 +362,19 @@ class _DeviceTile extends StatelessWidget {
         const SizedBox(width: 52),
         Expanded(child: Slider(value: device.volume.clamp(0.0, 1.0).toDouble(), onChanged: (value) => host.setDeviceVolume(device.id, value))),
         SizedBox(width: 44, child: Text('$percent%', textAlign: TextAlign.end, style: theme.textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant))),
+        IconButton(
+          tooltip: 'Re-sync ${device.name}',
+          onPressed: () => unawaited(host.resyncDevice(device.id)),
+          icon: const Icon(Icons.sync_rounded, size: 20),
+        ),
       ]),
     ]);
+  }
+
+  Color _driftColor(PeerDevice device, ColorScheme scheme) {
+    final drift = device.driftMs?.abs() ?? 0;
+    if (drift > PartySyncProtocol.driftRedMs) return scheme.error;
+    if (drift >= PartySyncProtocol.driftAmberMs) return Colors.orange;
+    return scheme.secondary;
   }
 }
